@@ -61,7 +61,11 @@ class AlertRule(models.Model):
 
 
 class AlertCondition(models.Model):
-    """One `metric operator value` comparison. Metric keys are defined in alerts.metrics.METRICS."""
+    """
+    One comparison: `metric operator value`, or `metric operator compare_metric + value`
+    when compare_metric is set (value is then an offset in that metric's unit, usually 0).
+    Metric keys are defined in alerts.metrics.METRICS.
+    """
     OPERATOR_CHOICES = [
         ('lt', '<'),
         ('lte', '≤'),
@@ -73,16 +77,23 @@ class AlertCondition(models.Model):
     metric = models.CharField(max_length=30)
     operator = models.CharField(max_length=3, choices=OPERATOR_CHOICES)
     value = models.DecimalField(max_digits=14, decimal_places=4)
+    compare_metric = models.CharField(max_length=30, blank=True, default='')
 
     class Meta:
         ordering = ['id']
 
     def __str__(self):
-        return f"{self.metric} {self.get_operator_display()} {self.value_display}"
+        return f"{self.metric} {self.get_operator_display()} {self.target_display}"
 
     @property
     def value_display(self):
         return f"{float(self.value):g}"
+
+    @property
+    def target_display(self):
+        """Right-hand side as shown to the user: "33", "My best buy yield" or "52-week low + 2"."""
+        from .services import describe_target
+        return describe_target(self.value, self.compare_metric)
 
 
 class AlertState(models.Model):

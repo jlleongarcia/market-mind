@@ -56,7 +56,7 @@
             <ul style="margin:0;padding-left:18px;">
                 {% for c in rule.conditions.all %}
                 <li>{% for key, label in metric_labels.items %}{% if key == c.metric %}{{ label }}{% endif %}{% endfor %}
-                    <strong>{{ c.get_operator_display }} {{ c.value_display }}</strong></li>
+                    <strong>{{ c.get_operator_display }} {{ c.target_display }}</strong></li>
                 {% endfor %}
             </ul>
         </div>

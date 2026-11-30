@@ -15,7 +15,12 @@ METRICS = [
     ('yield_vs_5y_avg', 'Yield vs its 5y average', '%'),
     ('week52_percentile', '52-week range percentile', ''),
     ('yield', 'Dividend yield', '%'),
+    ('avg_yield_5y', '5y average yield', '%'),
+    ('best_buy_yield', 'My best buy yield', '%'),
     ('price', 'Price', ''),
+    ('week52_low', '52-week low', ''),
+    ('week52_high', '52-week high', ''),
+    ('avg_cost', 'My average cost', ''),
     ('price_vs_avg_cost', 'Price vs my average cost', '%'),
     ('pe', 'P/E (trailing)', ''),
     ('payout_ratio', 'Payout ratio', '%'),
@@ -25,6 +30,20 @@ METRICS = [
 ]
 METRIC_LABELS = {key: label for key, label, _ in METRICS}
 METRIC_UNITS = {key: unit for key, _, unit in METRICS}
+
+# A condition can compare a metric to another metric instead of a number
+# ("yield > my best buy yield + 0.5"), but only within the same group, so it
+# never compares a yield with a price. Metrics not listed only take numbers.
+COMPARE_GROUPS = {
+    'yield': 'yield', 'avg_yield_5y': 'yield', 'best_buy_yield': 'yield',
+    'price': 'price', 'week52_low': 'price', 'week52_high': 'price', 'avg_cost': 'price',
+    'payout_ratio': 'payout', 'fcf_payout_ratio': 'payout',
+}
+
+
+def can_compare(metric, other):
+    group = COMPARE_GROUPS.get(metric)
+    return group is not None and metric != other and COMPARE_GROUPS.get(other) == group
 
 # Daily data older than this is treated as missing rather than silently
 # evaluated — covers weekends plus a market holiday.
@@ -51,7 +70,7 @@ def build_snapshots(user, symbols):
     """
     {symbol: snapshot} where a snapshot holds every METRICS key (None when
     unknown or stale) plus display context: name, currency, owned,
-    best_buy_yield, avg_yield_5y, current_yield, note, missing_reason.
+    current_yield, note, missing_reason.
     """
     from portfolio.models import Position, Transaction
     from research.models import FinancialMetrics
@@ -85,14 +104,15 @@ def build_snapshots(user, symbols):
     for symbol in symbols:
         fm = metrics.get(symbol)
         snap = {key: None for key, _, _ in METRICS}
+        avg_cost = cost[symbol][1] / cost[symbol][0] if symbol in cost and cost[symbol][0] > 0 else None
         snap.update({
             'symbol': symbol,
             'name': fm.stock.name if fm else symbol,
             'currency': fm.stock.currency if fm else '',
             'owned': symbol in cost,
             'best_buy_yield': _f(best_buy_yield.get(symbol)),
+            'avg_cost': round(avg_cost, 4) if avg_cost else None,
             'current_yield': None,
-            'avg_yield_5y': None,
             'note': notes.get(symbol, ''),
             'missing_reason': '',
         })
@@ -120,9 +140,10 @@ def build_snapshots(user, symbols):
         price_fresh = fm.price_date and fm.price_date >= today - timedelta(days=STALE_AFTER_DAYS)
         if price_fresh:
             snap['price'] = _f(fm.current_price)
+            snap['week52_low'] = _f(fm.week52_low)
+            snap['week52_high'] = _f(fm.week52_high)
             snap['week52_percentile'] = fm.week52_percentile
-            if symbol in cost and cost[symbol][1] > 0 and fm.current_price:
-                avg_cost = cost[symbol][1] / cost[symbol][0]
+            if avg_cost and fm.current_price:
                 snap['price_vs_avg_cost'] = round((float(fm.current_price) / avg_cost - 1) * 100, 1)
         else:
             snap['missing_reason'] = 'price stale' if fm.price_date else 'no price history yet'

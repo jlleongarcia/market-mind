@@ -12,6 +12,7 @@ All commands run inside the web container (`market-mind-web-1`) via `docker exec
 - [x] Image built with the branch and container restarted
 - [x] Migrations applied. The container's entrypoint runs `migrate --noinput` on every start, so no manual step is needed. Verify with:
   `docker exec market-mind-web-1 python manage.py showmigrations alerts research` (`alerts 0001_initial` and `research 0016_financialmetrics_price_history` marked `[X]`)
+- [ ] After rebuilding with the metric-comparison change: `alerts 0002_alertcondition_compare_metric` shows `[X]` in `showmigrations alerts`
 - [x] `docker exec market-mind-web-1 python manage.py migrate --check` exits with no output (nothing pending)
 - [x] App loads, no errors in `docker logs market-mind-web-1`
 - [x] Sidebar shows a new **Alerts** section: Wishlist, Alert Rules, Alert History
@@ -33,35 +34,35 @@ All commands run inside the web container (`market-mind-web-1`) via `docker exec
 
 ## 2. Wishlist
 
-- [ ] Add a stock that's already in the DB (e.g. one you own): it appears instantly with the **owned** badge
-- [ ] Add a stock that's never been tracked: it takes a few seconds and arrives with metrics filled
-- [ ] Add an invalid symbol (e.g. `ZZZZZZ`): you get an error message and nothing is created
-- [ ] Adding the same symbol twice shows "already on your wishlist"
-- [ ] Lower-case input (`ko`) is saved as `KO`
-- [ ] Edit a note → Save → it persists after a reload
-- [ ] Remove → confirm dialog → item gone
-- [ ] 52w percentile badge colours: green ≤ 33, red ≥ 67, grey in between
-- [ ] "vs avg" is green with a `+` when the yield is above its 5y average
-- [ ] Stale or missing data shows the orange reason under the symbol, and "—" in the cells
-- [ ] The empty wishlist shows the empty state
-- [ ] Narrow (mobile-width) window: the table scrolls sideways and nothing breaks
+- [x] Add a stock that's already in the DB (e.g. one you own): it appears instantly with the **owned** badge
+- [x] Add a stock that's never been tracked: it takes a few seconds and arrives with metrics filled
+- [x] Add an invalid symbol (e.g. `ZZZZZZ`): you get an error message and nothing is created
+- [x] Adding the same symbol twice shows "already on your wishlist"
+- [x] Lower-case input (`ko`) is saved as `KO`
+- [x] Edit a note → Save → it persists after a reload
+- [x] Remove → confirm dialog → item gone
+- [x] 52w percentile badge colours: green ≤ 33, red ≥ 67, grey in between
+- [x] "vs avg" is green with a `+` when the yield is above its 5y average
+- [x] Stale or missing data shows the orange reason under the symbol, and "—" in the cells
+- [x] The empty wishlist shows the empty state
+- [x] Narrow (mobile-width) window: the table scrolls sideways and nothing breaks
 
 ## 3. Alert rules — editor
 
-- [ ] Each preset button creates a rule and opens it in the editor:
-  - [ ] Yield above its 5y average
-  - [ ] Low third of its 52-week range
-  - [ ] Both combined
-- [ ] New rule: add and remove condition rows (you can't remove the last one)
-- [ ] The Symbol field only appears when "A single symbol" is selected
-- [ ] Single-symbol rule for a stock not yet in the DB: saving fetches it; an invalid symbol shows an error
-- [ ] Validation errors keep what you typed:
-  - [ ] no name
-  - [ ] no conditions
-  - [ ] non-number value
-- [ ] Edit an existing rule: values show cleanly (`33`, not `33.0000`)
-- [ ] Pause / Enable toggles; a paused rule looks faded and is skipped by the engine
-- [ ] Delete removes the rule; its past events stay in History, still showing the rule name
+- [x] Each preset button creates a rule and opens it in the editor:
+  - [x] Yield above its 5y average
+  - [x] Low third of its 52-week range
+  - [x] Both combined
+- [x] New rule: add and remove condition rows (you can't remove the last one)
+- [x] The Symbol field only appears when "A single symbol" is selected
+- [x] Single-symbol rule for a stock not yet in the DB: saving fetches it; an invalid symbol shows an error
+- [x] Validation errors keep what you typed:
+  - [x] no name
+  - [x] no conditions
+  - [x] non-number value
+- [x] Edit an existing rule: values show cleanly (`33`, not `33.0000`)
+- [x] Pause / Enable toggles; a paused rule looks faded and is skipped by the engine
+- [x] Delete removes the rule; its past events stay in History, still showing the rule name
 
 ## 4. Alert rules — "Test now"
 
@@ -75,6 +76,8 @@ All commands run inside the web container (`market-mind-web-1`) via `docker exec
   - [ ] Single symbol
 - [ ] ALL vs ANY gives different results on the same conditions
 - [ ] "Price vs my average cost" only has values for owned stocks
+- [ ] A comparison column shows both sides (e.g. `3.30% vs 3.00%`)
+- [ ] `Dividend yield > My best buy yield` on a wishlist-only stock shows "missing data", not "no"
 - [ ] Testing sends nothing and creates nothing (History stays empty)
 
 ## 5. Engine — dry run first

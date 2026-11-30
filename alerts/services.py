@@ -39,12 +39,27 @@ CUT_TOLERANCE = 0.01
 # Rule evaluation                                                              #
 # --------------------------------------------------------------------------- #
 
-def evaluate_condition(metric, op, threshold, snapshot):
-    """True/False, or None when the metric is unknown for this symbol."""
+def _unpack(condition):
+    """(metric, op, value, compare_metric) — compare_metric is optional in the tuple."""
+    metric, op, value, *rest = condition
+    return metric, op, value, (rest[0] if rest else '')
+
+
+def condition_target(threshold, compare, snapshot):
+    """The right-hand side's value: the number, or the other metric + offset (None if unknown)."""
+    if not compare:
+        return float(threshold)
+    other = snapshot.get(compare)
+    return None if other is None else float(other) + float(threshold)
+
+
+def evaluate_condition(metric, op, threshold, snapshot, compare=''):
+    """True/False, or None when either side is unknown for this symbol."""
     value = snapshot.get(metric)
-    if value is None or op not in OPERATORS:
+    target = condition_target(threshold, compare, snapshot)
+    if value is None or target is None or op not in OPERATORS:
         return None
-    return OPERATORS[op][0](float(value), float(threshold))
+    return OPERATORS[op][0](float(value), target)
 
 
 def evaluate_rule(match, conditions, snapshot):
@@ -55,7 +70,10 @@ def evaluate_rule(match, conditions, snapshot):
     """
     if not conditions:
         return False
-    results = [evaluate_condition(m, op, v, snapshot) for m, op, v in conditions]
+    results = []
+    for c in conditions:
+        metric, op, threshold, compare = _unpack(c)
+        results.append(evaluate_condition(metric, op, threshold, snapshot, compare))
     if match == 'ANY':
         if True in results:
             return True
@@ -75,13 +93,26 @@ def rule_symbols(scope, symbol, wishlist, owned):
     return set(wishlist) | set(owned)
 
 
+def describe_target(threshold, compare, snapshot=None):
+    """"33", or "My best buy yield + 0.5" (with its value when a snapshot is given)."""
+    if not compare:
+        return f"{float(threshold):g}"
+    text = METRIC_LABELS.get(compare, compare)
+    if snapshot is not None:
+        text += f" {format_value(compare, snapshot.get(compare))}"
+    if float(threshold):
+        text += f" {'+' if threshold > 0 else '−'} {abs(float(threshold)):g}"
+    return text
+
+
 def describe_conditions(conditions, snapshot):
     parts = []
-    for metric, op, threshold in conditions:
+    for c in conditions:
+        metric, op, threshold, compare = _unpack(c)
         label = METRIC_LABELS.get(metric, metric)
         parts.append(
             f"{label} {format_value(metric, snapshot.get(metric))} "
-            f"(rule: {OPERATORS.get(op, (None, op))[1]} {float(threshold):g})"
+            f"(rule: {OPERATORS.get(op, (None, op))[1]} {describe_target(threshold, compare, snapshot)})"
         )
     return '; '.join(parts)
 
@@ -90,6 +121,7 @@ def preview_rule(user, scope, symbol, match, conditions):
     """Rows for "Test now": how every in-scope symbol evaluates today. Read-only."""
     symbols = rule_symbols(scope, symbol, wishlist_symbols(user), owned_symbols(user))
     snapshots = build_snapshots(user, symbols)
+    conditions = [_unpack(c) for c in conditions]
     rows = []
     for sym in sorted(symbols):
         snap = snapshots[sym]
@@ -101,11 +133,15 @@ def preview_rule(user, scope, symbol, match, conditions):
             'values': [
                 {
                     'metric': metric,
-                    'label': METRIC_LABELS.get(metric, metric),
-                    'value': format_value(metric, snap.get(metric)),
-                    'passes': evaluate_condition(metric, op, threshold, snap),
+                    'label': METRIC_LABELS.get(metric, metric) + (
+                        f" vs {METRIC_LABELS.get(compare, compare)}" if compare else ''
+                    ),
+                    'value': format_value(metric, snap.get(metric)) + (
+                        f" vs {format_value(compare, snap.get(compare))}" if compare else ''
+                    ),
+                    'passes': evaluate_condition(metric, op, threshold, snap, compare),
                 }
-                for metric, op, threshold in conditions
+                for metric, op, threshold, compare in conditions
             ],
             'missing_reason': snap['missing_reason'],
         })
@@ -272,7 +308,7 @@ class AlertEngine:
         events, unevaluated = [], {}
 
         for rule in rules:
-            conditions = [(c.metric, c.operator, c.value) for c in rule.conditions.all()]
+            conditions = [(c.metric, c.operator, c.value, c.compare_metric) for c in rule.conditions.all()]
             for symbol in sorted(rule_symbols(rule.scope, rule.symbol, wishlist, owned)):
                 snap = snapshots[symbol]
                 result = evaluate_rule(rule.match, conditions, snap)

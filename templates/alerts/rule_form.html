@@ -55,28 +55,20 @@
                     </div>
                     <div id="conditions" style="display:flex;flex-direction:column;gap:8px;">
                         {% for c in conditions %}
-                        <div class="condition-row" style="display:flex;gap:6px;">
-                            <select name="metric" class="form-select" style="flex:2;">
-                                {% for key, label, unit in metrics %}
-                                <option value="{{ key }}" {% if c.metric == key %}selected{% endif %}>{{ label }}{% if unit %} ({{ unit }}){% endif %}</option>
-                                {% endfor %}
-                            </select>
-                            <select name="operator" class="form-select" style="flex:0 0 70px;">
-                                {% for key, symbol in operators %}
-                                <option value="{{ key }}" {% if c.operator == key %}selected{% endif %}>{{ symbol }}</option>
-                                {% endfor %}
-                            </select>
-                            <input type="number" step="any" name="value" class="form-control" value="{{ c.value }}" style="flex:1;" required>
-                            <button type="button" class="btn btn-secondary btn-sm remove-condition" title="Remove">✕</button>
-                        </div>
+                        {% include 'alerts/_condition_row.html' %}
                         {% endfor %}
                     </div>
                     <button type="button" id="addCondition" class="btn btn-secondary btn-sm" style="margin-top:10px;">+ Add condition</button>
                     <p class="form-hint" style="margin-top:10px;">
                         <strong>Yield vs its 5y average</strong>: 0 means "any amount above average", 10 means at least 10% above it.
                         <strong>52-week range percentile</strong>: 0 = at the 52-week low, 100 = at the high.
-                        <strong>Price vs my average cost</strong> only applies to companies you own.
+                        <strong>Price vs my average cost</strong>, <strong>My average cost</strong> and <strong>My best buy yield</strong> only apply to companies you own.
                         Missing data never counts as a match.
+                    </p>
+                    <p class="form-hint">
+                        <strong>Compare with another metric</strong>: instead of "a number", pick a metric of the same kind, plus an optional offset in its unit.
+                        E.g. <em>Dividend yield &gt; My best buy yield + 0.5</em>, or <em>Price ≤ 52-week low + 2</em>.
+                        Only like-for-like metrics are offered (yields with yields, prices with prices, payout with payout).
                     </p>
                 </div>
 
@@ -113,20 +105,7 @@
 </div>
 
 <template id="conditionTemplate">
-    <div class="condition-row" style="display:flex;gap:6px;">
-        <select name="metric" class="form-select" style="flex:2;">
-            {% for key, label, unit in metrics %}
-            <option value="{{ key }}">{{ label }}{% if unit %} ({{ unit }}){% endif %}</option>
-            {% endfor %}
-        </select>
-        <select name="operator" class="form-select" style="flex:0 0 70px;">
-            {% for key, symbol in operators %}
-            <option value="{{ key }}">{{ symbol }}</option>
-            {% endfor %}
-        </select>
-        <input type="number" step="any" name="value" class="form-control" style="flex:1;" required>
-        <button type="button" class="btn btn-secondary btn-sm remove-condition" title="Remove">✕</button>
-    </div>
+    {% include 'alerts/_condition_row.html' with c=None %}
 </template>
 {% endblock %}
 
@@ -145,8 +124,33 @@
     scope.addEventListener('change', syncScope);
     syncScope();
 
+    // Offer only same-group metrics in "compared to", and switch the number
+    // box between a required value and an optional "+ offset".
+    function syncRow(row) {
+        const metric = row.querySelector('.condition-metric');
+        const compare = row.querySelector('.condition-compare');
+        const value = row.querySelector('.condition-value');
+        const group = metric.selectedOptions[0].dataset.group;
+        compare.querySelectorAll('option[data-group]').forEach(function (opt) {
+            const ok = group && opt.dataset.group === group && opt.value !== metric.value;
+            opt.hidden = opt.disabled = !ok;
+        });
+        if (compare.selectedOptions[0].disabled) compare.value = '';
+        compare.style.display = group ? '' : 'none';
+        const comparing = compare.value !== '';
+        row.querySelector('.condition-plus').style.display = comparing ? '' : 'none';
+        value.required = !comparing;
+        value.placeholder = comparing ? 'offset (optional)' : 'value';
+    }
+    conditions.querySelectorAll('.condition-row').forEach(syncRow);
+    conditions.addEventListener('change', function (e) {
+        const row = e.target.closest('.condition-row');
+        if (row) syncRow(row);
+    });
+
     document.getElementById('addCondition').addEventListener('click', function () {
         conditions.appendChild(document.getElementById('conditionTemplate').content.cloneNode(true));
+        syncRow(conditions.lastElementChild);
     });
     conditions.addEventListener('click', function (e) {
         if (!e.target.classList.contains('remove-condition')) return;

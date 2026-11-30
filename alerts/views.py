@@ -14,7 +14,7 @@ from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
-from .metrics import METRICS, build_snapshots, owned_symbols
+from .metrics import COMPARE_GROUPS, METRIC_LABELS, METRICS, build_snapshots, can_compare, owned_symbols
 from .models import AlertCondition, AlertEvent, AlertRule, NotificationSettings, WishlistItem
 from .notifications import (
     TelegramError, find_telegram_chat_id, send_telegram, telegram_configured, telegram_link_url,
@@ -118,18 +118,27 @@ def _parse_rule_form(post):
 
     valid_metrics = {key for key, _, _ in METRICS}
     conditions = []
-    for metric, op, raw in zip(post.getlist('metric'), post.getlist('operator'), post.getlist('value')):
-        if not raw.strip():
-            continue
+    metrics, ops, values = post.getlist('metric'), post.getlist('operator'), post.getlist('value')
+    compares = post.getlist('compare')
+    compares += [''] * (len(metrics) - len(compares))
+    for metric, op, raw, compare in zip(metrics, ops, values, compares):
+        raw = raw.strip()
+        if not raw:
+            if not compare:
+                continue
+            raw = '0'   # comparing to another metric: the offset is optional
         try:
-            value = Decimal(raw.strip())
+            value = Decimal(raw)
         except InvalidOperation:
             errors.append(f'"{raw}" is not a number.')
             continue
         if metric not in valid_metrics or op not in OPERATORS:
             errors.append('Invalid condition.')
             continue
-        conditions.append((metric, op, value))
+        if compare and not can_compare(metric, compare):
+            errors.append(f'{METRIC_LABELS[metric]} can\'t be compared with {METRIC_LABELS.get(compare, compare)}.')
+            continue
+        conditions.append((metric, op, value, compare))
     if not conditions:
         errors.append('Add at least one condition.')
     return fields, conditions, errors
@@ -185,7 +194,7 @@ def rule_edit_view(request, pk=None):
         if errors:
             for e in errors:
                 messages.error(request, e)
-            form_conditions = [{'metric': m, 'operator': o, 'value': v} for m, o, v in conditions]
+            form_conditions = [{'metric': m, 'operator': o, 'value': v, 'compare': c} for m, o, v, c in conditions]
             return render(request, 'alerts/rule_form.html', _rule_form_context(rule, fields, form_conditions))
 
         with transaction.atomic():
@@ -195,8 +204,10 @@ def rule_edit_view(request, pk=None):
                 setattr(rule, key, value)
             rule.save()
             rule.conditions.all().delete()
-            for metric, op, value in conditions:
-                AlertCondition.objects.create(rule=rule, metric=metric, operator=op, value=value)
+            for metric, op, value, compare in conditions:
+                AlertCondition.objects.create(
+                    rule=rule, metric=metric, operator=op, value=value, compare_metric=compare
+                )
             # Conditions changed, so yesterday's "currently matching" no
             # longer means anything — let every symbol be re-evaluated fresh.
             rule.states.all().delete()
@@ -205,10 +216,13 @@ def rule_edit_view(request, pk=None):
 
     if rule:
         fields = {f: getattr(rule, f) for f in ('name', 'scope', 'symbol', 'match', 'is_active', 'cooldown_days')}
-        form_conditions = [{'metric': c.metric, 'operator': c.operator, 'value': c.value} for c in rule.conditions.all()]
+        form_conditions = [
+            {'metric': c.metric, 'operator': c.operator, 'value': c.value, 'compare': c.compare_metric}
+            for c in rule.conditions.all()
+        ]
     else:
         fields = {'name': '', 'scope': 'BOTH', 'symbol': '', 'match': 'ALL', 'is_active': True, 'cooldown_days': 7}
-        form_conditions = [{'metric': 'yield_vs_5y_avg', 'operator': 'gt', 'value': ''}]
+        form_conditions = [{'metric': 'yield_vs_5y_avg', 'operator': 'gt', 'value': '', 'compare': ''}]
     return render(request, 'alerts/rule_form.html', _rule_form_context(rule, fields, form_conditions))
 
 
@@ -216,11 +230,15 @@ def _rule_form_context(rule, fields, conditions):
     for c in conditions:
         if c['value'] != '':
             c['value'] = f"{float(c['value']):g}"
+        if c['compare'] and c['value'] == '0':
+            c['value'] = ''   # an offset of 0 reads better as an empty "+ offset" box
     return {
         'rule': rule,
         'fields': fields,
         'conditions': conditions,
-        'metrics': METRICS,
+        # (key, label, unit, compare group or '') — the group drives which
+        # metrics the "compared to" dropdown offers for each row
+        'metrics': [(key, label, unit, COMPARE_GROUPS.get(key, '')) for key, label, unit in METRICS],
         'operators': [(key, symbol) for key, (_, symbol) in OPERATORS.items()],
         'scopes': AlertRule.SCOPE_CHOICES,
         'matches': AlertRule.MATCH_CHOICES,

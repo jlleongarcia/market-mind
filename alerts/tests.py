@@ -49,6 +49,15 @@ class EvaluateRuleTests(TestCase):
         self.assertIsNone(evaluate_rule('ANY', [no, unknown], snap))
         self.assertFalse(evaluate_rule('ANY', [], snap))
 
+    def test_compare_with_another_metric(self):
+        snap = {'yield': 4.0, 'best_buy_yield': 3.4, 'avg_yield_5y': None}
+        self.assertTrue(evaluate_rule('ALL', [('yield', 'gt', 0, 'best_buy_yield')], snap))
+        self.assertTrue(evaluate_rule('ALL', [('yield', 'gt', Decimal('0.5'), 'best_buy_yield')], snap))
+        self.assertFalse(evaluate_rule('ALL', [('yield', 'gt', 1, 'best_buy_yield')], snap))  # 4.0 > 4.4?
+        self.assertFalse(evaluate_rule('ALL', [('yield', 'lt', -1, 'best_buy_yield')], snap))  # 4.0 < 2.4?
+        # Unknown right-hand side is missing data, not a non-match
+        self.assertIsNone(evaluate_rule('ALL', [('yield', 'gt', 0, 'avg_yield_5y')], snap))
+
 
 class SnapshotTests(TestCase):
     def setUp(self):
@@ -58,6 +67,8 @@ class SnapshotTests(TestCase):
         make_metrics('KO')
         snap = build_snapshots(self.user, ['KO'])['KO']
         self.assertEqual(snap['week52_percentile'], 33.3)
+        self.assertEqual((snap['week52_low'], snap['week52_high'], snap['avg_yield_5y']), (40.0, 70.0, 3.0))
+        self.assertIsNone(snap['avg_cost'])   # not owned
         self.assertEqual(snap['yield_vs_5y_avg'], 10.0)
         self.assertFalse(snap['owned'])
 
@@ -269,6 +280,30 @@ class ViewTests(TestCase):
         rule = AlertRule.objects.get(user=self.user)
         self.assertEqual(rule.conditions.count(), 2)
         self.assertEqual(self.client.get(reverse('alerts:rule_edit_view', args=[rule.pk])).status_code, 200)
+
+    def test_compare_rule_save_preview_and_validation(self):
+        # setUp's KO: yield 3.30, 5y avg 3.00, price 50, 52w low 40
+        data = {
+            'name': 'Cmp', 'scope': 'WISHLIST', 'match': 'ALL', 'cooldown_days': '7',
+            'metric': ['yield', 'price'], 'operator': ['gt', 'lte'],
+            'compare': ['avg_yield_5y', 'week52_low'], 'value': ['', '15'],
+        }
+        row = self.client.post(reverse('alerts:rule_preview_api'), data).json()['rows'][0]
+        self.assertTrue(row['result'])
+        self.assertEqual(row['values'][0]['value'], '3.30% vs 3.00%')
+
+        self.client.post(reverse('alerts:rule_create_view'), data)
+        conds = list(AlertRule.objects.get(user=self.user).conditions.all())
+        self.assertEqual([(c.compare_metric, c.value) for c in conds], [('avg_yield_5y', 0), ('week52_low', 15)])
+        self.assertEqual([c.target_display for c in conds], ['5y average yield', '52-week low + 15'])
+        page = self.client.get(reverse('alerts:rule_edit_view', args=[conds[0].rule_id])).content.decode()
+        self.assertIn('<option value="avg_yield_5y" data-group="yield" selected>', page)
+        self.assertIn('5y average yield', self.client.get(reverse('alerts:rules_view')).content.decode())
+
+        bad = dict(data, metric=['yield'], operator=['gt'], compare=['price'], value=[''])
+        resp = self.client.post(reverse('alerts:rule_preview_api'), bad)
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("can't be compared", resp.json()['errors'][0])
 
     def test_preset_and_isolation(self):
         self.client.post(reverse('alerts:rules_view'), {'action': 'preset', 'preset': 'yield_and_low_third'})

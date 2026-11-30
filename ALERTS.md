@@ -31,7 +31,11 @@ saving state or sending anything.
 | Yield vs its 5y average (%) | `(current_yield / avg_yield_5y − 1) × 100`. `> 0` = any amount above average; `> 10` = at least 10% above |
 | 52-week range percentile | `0` = at the 52-week low, `100` = at the high. `≤ 33` = low third of the range |
 | Dividend yield (%) | `dividend_rate / price` |
+| 5y average yield (%) | Daily forward yield averaged over 5 years (see below) |
+| My best buy yield (%) | Highest `buy_yield` across your BUY transactions; owned stocks only |
 | Price | Last close, stock's own currency |
+| 52-week low / high | From daily lows/highs over the last 365 days |
+| My average cost | Quantity-weighted across all your portfolios; owned stocks only |
 | Price vs my average cost (%) | Quantity-weighted across all your portfolios; owned stocks only |
 | P/E (trailing), Payout ratio, FCF payout ratio, Chowder number, 5y dividend growth | Straight from `FinancialMetrics` |
 
@@ -46,6 +50,32 @@ The full method and the measured differences are in
 
 A rule = conditions combined with **ALL** or **ANY**, a **scope** (wishlist,
 portfolio, both, or one symbol) and a **cooldown**.
+
+### Conditions
+
+A condition compares a metric with either:
+
+- **a number**: `Dividend yield > 4`
+- **another metric, plus an optional offset** in that metric's unit:
+  `Dividend yield > My best buy yield + 0.5`, `Price ≤ 52-week low + 2`,
+  `FCF payout ratio < Payout ratio`
+
+Only like-for-like metrics can be compared, so a yield is never compared with
+a price:
+
+| Group | Metrics |
+|---|---|
+| Yields | Dividend yield, 5y average yield, My best buy yield |
+| Prices | Price, 52-week low, 52-week high, My average cost |
+| Payout | Payout ratio, FCF payout ratio |
+
+If either side is unknown (e.g. "My best buy yield" for a stock you don't own),
+the condition counts as missing data, not as a non-match.
+
+Users can't invent metrics: adding a new one is a small code change
+(`METRICS`, and `COMPARE_GROUPS` if it should be comparable, in
+`alerts/metrics.py`, plus filling it in `build_snapshots`). Creating rules
+never needs a migration.
 
 - **Fires on the transition only.** `AlertState` remembers whether a rule
   currently holds for each symbol; it fires when that flips false → true, not
