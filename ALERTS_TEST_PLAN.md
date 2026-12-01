@@ -37,6 +37,7 @@ All commands run inside the web container (`market-mind-web-1`) via `docker exec
 - [x] Add a stock that's already in the DB (e.g. one you own): it appears instantly with the **owned** badge
 - [x] Add a stock that's never been tracked: it takes a few seconds and arrives with metrics filled
 - [x] Add an invalid symbol (e.g. `ZZZZZZ`): you get an error message and nothing is created
+- [ ] Add a symbol with a broker-style suffix (e.g. `EGLN.UK`, `GBSE.IT`): the error suggests the Yahoo symbol (`EGLN.L`, `GBSE.MI`), and adding that works
 - [x] Adding the same symbol twice shows "already on your wishlist"
 - [x] Lower-case input (`ko`) is saved as `KO`
 - [x] Edit a note → Save → it persists after a reload
