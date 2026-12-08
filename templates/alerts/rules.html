@@ -1,0 +1,162 @@
+{% extends 'base.html' %}
+
+{% block title %}Alert Rules — Market Mind
+<h2 style="font-size:1.05rem;font-weight:600;margin:32px 0 4px;">Dividend events</h2>
+<p style="color:var(--text-muted);font-size:0.85rem;margin:0 0 14px;max-width:960px;">
+    For companies you own. These watch dividend announcements rather than daily numbers, so they're
+    switches instead of conditions. Each event is reported once.
+</p>
+<div class="card" style="max-width:960px;">
+    <div class="card-body">
+        <form method="post" style="margin:0;">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="dividend_events">
+            <div class="form-group">
+                <div class="form-check">
+                    <input type="checkbox" id="warn_dividend_cut" name="warn_dividend_cut" class="form-check-input" {% if prefs.warn_dividend_cut %}checked{% endif %}>
+                    <label class="form-check-label" for="warn_dividend_cut"><strong>Dividend cut</strong></label>
+                </div>
+                <p class="form-hint">The latest regular payment is more than 1% below the previous one (split-adjusted, including already-declared payments). Not checked for ETFs.</p>
+            </div>
+            <div class="form-group">
+                <div class="form-check">
+                    <input type="checkbox" id="warn_dividend_freeze" name="warn_dividend_freeze" class="form-check-input" {% if prefs.warn_dividend_freeze %}checked{% endif %}>
+                    <label class="form-check-label" for="warn_dividend_freeze"><strong>Dividend freeze</strong></label>
+                </div>
+                <p class="form-hint">The same payment a full year plus one in a row: 5× for quarterly payers, 13× monthly, 3× semi-annual, 2× annual. Not checked for ETFs.</p>
+            </div>
+            <div class="form-group">
+                <div class="form-check" style="display:flex;align-items:center;flex-wrap:wrap;">
+                    <input type="checkbox" id="warn_ex_dividend" name="warn_ex_dividend" class="form-check-input" {% if prefs.warn_ex_dividend %}checked{% endif %}>
+                    <label class="form-check-label" for="warn_ex_dividend"><strong>Ex-dividend date</strong> within</label>
+                    <input type="number" name="ex_dividend_days" class="form-control" min="1" max="60"
+                           value="{{ prefs.ex_dividend_days }}" style="width:70px;padding:4px 8px;margin:0 6px;">
+                    days
+                </div>
+            </div>
+            <button type="submit" class="btn btn-primary">Save</button>
+        </form>
+    </div>
+</div>
+{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div class="page-header-inner">
+        <div>
+            <h1 class="page-title">Alert Rules</h1>
+            <p class="page-subtitle">
+                Checked every morning against the previous market close. Your rules fire once when their
+                conditions start holding for a company, not every day while they keep holding.
+                Where alerts are sent is set in <a href="{% url 'alerts:notification_settings_view' %}">Notification settings</a>.
+            </p>
+        </div>
+        <div style="display:flex;gap:10px;">
+            <a href="{% url 'alerts:rule_create_view' %}" class="btn btn-primary">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                New rule
+            </a>
+        </div>
+    </div>
+</div>
+
+<h2 style="font-size:1.05rem;font-weight:600;margin:0 0 4px;">Your rules</h2>
+<p style="color:var(--text-muted);font-size:0.85rem;margin:0 0 14px;">Conditions on daily numbers (price, yield, payout…), for your wishlist, your portfolio or one company.</p>
+
+{% if rules %}
+<div style="display:flex;flex-direction:column;gap:14px;max-width:960px;">
+    {% for rule in rules %}
+    <div class="card" {% if not rule.is_active %}style="opacity:0.6;"{% endif %}>
+        <div class="card-header">
+            <span class="card-title">
+                {{ rule.name }}
+                {% if not rule.is_active %}<span class="badge badge-neutral" style="margin-left:6px;">paused</span>{% endif %}
+            </span>
+            <div style="display:flex;gap:6px;">
+                <a href="{% url 'alerts:rule_edit_view' rule.pk %}" class="btn btn-secondary btn-sm">Edit / test</a>
+                <form method="post" style="margin:0;">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="toggle">
+                    <input type="hidden" name="rule_id" value="{{ rule.id }}">
+                    <button type="submit" class="btn btn-secondary btn-sm">{% if rule.is_active %}Pause{% else %}Enable{% endif %}</button>
+                </form>
+                <form method="post" onsubmit="return confirm('Delete this rule?');" style="margin:0;">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="delete">
+                    <input type="hidden" name="rule_id" value="{{ rule.id }}">
+                    <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                </form>
+            </div>
+        </div>
+        <div class="card-body" style="font-size:0.875rem;">
+            <div style="color:var(--text-muted);margin-bottom:8px;">
+                {% if rule.scope == 'SYMBOL' %}{{ rule.symbol }}{% else %}{{ rule.get_scope_display }}{% endif %}
+                · {{ rule.get_match_display }}
+                · cooldown {{ rule.cooldown_days }} day{{ rule.cooldown_days|pluralize }}
+            </div>
+            <ul style="margin:0;padding-left:18px;">
+                {% for c in rule.conditions.all %}
+                <li>{% for key, label in metric_labels.items %}{% if key == c.metric %}{{ label }}{% endif %}{% endfor %}
+                    <strong>{{ c.get_operator_display }} {{ c.target_display }}</strong></li>
+                {% endfor %}
+            </ul>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% else %}
+<p style="color:var(--text-muted);font-size:0.875rem;">No rules yet — create one or start from a preset below.</p>
+{% endif %}
+
+<div class="card" style="max-width:960px;margin-top:20px;">
+    <div class="card-header"><span class="card-title">Start from a preset</span></div>
+    <div class="card-body" style="display:flex;gap:10px;flex-wrap:wrap;">
+        {% for key, preset in presets.items %}
+        <form method="post" style="margin:0;">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="preset">
+            <input type="hidden" name="preset" value="{{ key }}">
+            <button type="submit" class="btn btn-secondary">{{ preset.name }}</button>
+        </form>
+        {% endfor %}
+    </div>
+</div>
+
+<h2 style="font-size:1.05rem;font-weight:600;margin:32px 0 4px;">Dividend events</h2>
+<p style="color:var(--text-muted);font-size:0.85rem;margin:0 0 14px;max-width:960px;">
+    For companies you own. These watch dividend announcements rather than daily numbers, so they're
+    switches instead of conditions. Each event is reported once.
+</p>
+<div class="card" style="max-width:960px;">
+    <div class="card-body">
+        <form method="post" style="margin:0;">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="dividend_events">
+            <div class="form-group">
+                <div class="form-check">
+                    <input type="checkbox" id="warn_dividend_cut" name="warn_dividend_cut" class="form-check-input" {% if prefs.warn_dividend_cut %}checked{% endif %}>
+                    <label class="form-check-label" for="warn_dividend_cut"><strong>Dividend cut</strong></label>
+                </div>
+                <p class="form-hint">The latest regular payment is more than 1% below the previous one (split-adjusted, including already-declared payments). Not checked for ETFs.</p>
+            </div>
+            <div class="form-group">
+                <div class="form-check">
+                    <input type="checkbox" id="warn_dividend_freeze" name="warn_dividend_freeze" class="form-check-input" {% if prefs.warn_dividend_freeze %}checked{% endif %}>
+                    <label class="form-check-label" for="warn_dividend_freeze"><strong>Dividend freeze</strong></label>
+                </div>
+                <p class="form-hint">The same payment a full year plus one in a row: 5× for quarterly payers, 13× monthly, 3× semi-annual, 2× annual. Not checked for ETFs.</p>
+            </div>
+            <div class="form-group">
+                <div class="form-check" style="display:flex;align-items:center;flex-wrap:wrap;">
+                    <input type="checkbox" id="warn_ex_dividend" name="warn_ex_dividend" class="form-check-input" {% if prefs.warn_ex_dividend %}checked{% endif %}>
+                    <label class="form-check-label" for="warn_ex_dividend"><strong>Ex-dividend date</strong> within</label>
+                    <input type="number" name="ex_dividend_days" class="form-control" min="1" max="60"
+                           value="{{ prefs.ex_dividend_days }}" style="width:70px;padding:4px 8px;margin:0 6px;">
+                    days
+                </div>
+            </div>
+            <button type="submit" class="btn btn-primary">Save</button>
+        </form>
+    </div>
+</div>
+{% endblock %}

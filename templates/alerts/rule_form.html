@@ -1,0 +1,218 @@
+{% extends 'base.html' %}
+
+{% block title %}{% if rule %}Edit rule{% else %}New rule{% endif %} — Market Mind{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div class="breadcrumb">
+        <a href="{% url 'alerts:rules_view' %}">Alert Rules</a>
+        <span class="breadcrumb-sep">/</span>
+        <span>{% if rule %}{{ rule.name }}{% else %}New rule{% endif %}</span>
+    </div>
+    <h1 class="page-title">{% if rule %}Edit rule{% else %}New rule{% endif %}</h1>
+</div>
+
+<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;max-width:1200px;" class="account-grid">
+
+    <div class="card">
+        <div class="card-header"><span class="card-title">Rule</span></div>
+        <div class="card-body">
+            <form method="post" id="ruleForm">
+                {% csrf_token %}
+
+                <div class="form-group">
+                    <label class="form-label" for="name">Name</label>
+                    <input type="text" id="name" name="name" class="form-control" value="{{ fields.name }}"
+                           placeholder="e.g. Cheap and yielding" maxlength="100" required>
+                </div>
+
+                <div class="form-grid-2">
+                    <div class="form-group">
+                        <label class="form-label" for="scope">Applies to</label>
+                        <select id="scope" name="scope" class="form-select">
+                            {% for value, label in scopes %}
+                            <option value="{{ value }}" {% if fields.scope == value %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="form-group" id="symbolGroup">
+                        <label class="form-label" for="symbol">Symbol</label>
+                        <input type="text" id="symbol" name="symbol" class="form-control" value="{{ fields.symbol }}"
+                               placeholder="e.g. KO" style="text-transform:uppercase;">
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label">Conditions</label>
+                    <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;font-size:0.875rem;">
+                        Fire when
+                        <select name="match" class="form-select" style="width:auto;">
+                            {% for value, label in matches %}
+                            <option value="{{ value }}" {% if fields.match == value %}selected{% endif %}>{{ label|lower }}</option>
+                            {% endfor %}
+                        </select>
+                        hold:
+                    </div>
+                    <div id="conditions" style="display:flex;flex-direction:column;gap:8px;">
+                        {% for c in conditions %}
+                        {% include 'alerts/_condition_row.html' %}
+                        {% endfor %}
+                    </div>
+                    <button type="button" id="addCondition" class="btn btn-secondary btn-sm" style="margin-top:10px;">+ Add condition</button>
+                    <p class="form-hint" style="margin-top:10px;">
+                        Every condition reads <em>metric · operator · a number or another metric</em>.
+                        When comparing with another metric you can shift it by an offset:
+                        <strong>%</strong> is relative to it, <strong>pts</strong>/<strong>amount</strong> is in its own unit.
+                    </p>
+                    <ul class="form-hint" style="margin:6px 0 0;padding-left:18px;">
+                        <li><em>Dividend yield &gt; 5-year average yield</em>: above its average by any amount; add <em>+ 10 %</em> for at least 10% above it</li>
+                        <li><em>Dividend yield ≥ My best buy yield + 0.5 pts</em></li>
+                        <li><em>Price ≤ My average cost − 10 %</em></li>
+                        <li><em>52-week range position ≤ 33</em>: price in the low third of its 52-week range (0 = at the low, 100 = at the high)</li>
+                    </ul>
+                    <p class="form-hint">
+                        Only like-for-like metrics can be compared (yields with yields, prices with prices, payout with payout).
+                        <strong>My average cost</strong> and <strong>My best buy yield</strong> only exist for companies you own.
+                        Missing data never counts as a match.
+                    </p>
+                </div>
+
+                <div class="form-grid-2">
+                    <div class="form-group">
+                        <label class="form-label" for="cooldown_days">Cooldown (days)</label>
+                        <input type="number" id="cooldown_days" name="cooldown_days" class="form-control" min="0"
+                               value="{{ fields.cooldown_days }}">
+                        <p class="form-hint">Don't re-fire for the same company within this many days, even if the conditions flicker off and on.</p>
+                    </div>
+                    <div class="form-group" style="display:flex;align-items:center;">
+                        <div class="form-check">
+                            <input type="checkbox" id="is_active" name="is_active" class="form-check-input" {% if fields.is_active %}checked{% endif %}>
+                            <label class="form-check-label" for="is_active">Active</label>
+                        </div>
+                    </div>
+                </div>
+
+                <div style="display:flex;gap:8px;">
+                    <button type="submit" class="btn btn-primary" style="flex:1;">Save rule</button>
+                    <button type="button" id="testBtn" class="btn btn-secondary">Test now</button>
+                    <a href="{% url 'alerts:rules_view' %}" class="btn btn-secondary">Cancel</a>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header"><span class="card-title">Today's matches</span></div>
+        <div class="card-body" id="previewBody">
+            <p style="color:var(--text-muted);">Press <strong>Test now</strong> to see which companies match these conditions today. Testing doesn't send anything.</p>
+        </div>
+    </div>
+</div>
+
+<template id="conditionTemplate">
+    {% include 'alerts/_condition_row.html' with c=None %}
+</template>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+    const form = document.getElementById('ruleForm');
+    const conditions = document.getElementById('conditions');
+    const scope = document.getElementById('scope');
+    const symbolGroup = document.getElementById('symbolGroup');
+    const previewBody = document.getElementById('previewBody');
+
+    function syncScope() {
+        symbolGroup.style.visibility = scope.value === 'SYMBOL' ? 'visible' : 'hidden';
+    }
+    scope.addEventListener('change', syncScope);
+    syncScope();
+
+    // Offer only same-group metrics in "compared to", and switch the number
+    // box between a required value and an optional "+ offset".
+    function syncRow(row) {
+        const metric = row.querySelector('.condition-metric');
+        const compare = row.querySelector('.condition-compare');
+        const value = row.querySelector('.condition-value');
+        const group = metric.selectedOptions[0].dataset.group;
+        compare.querySelectorAll('option[data-group]').forEach(function (opt) {
+            const ok = group && opt.dataset.group === group && opt.value !== metric.value;
+            opt.hidden = opt.disabled = !ok;
+        });
+        if (compare.selectedOptions[0].disabled) compare.value = '';
+        compare.style.display = group ? '' : 'none';
+        const comparing = compare.value !== '';
+        const unit = row.querySelector('.condition-unit');
+        // An absolute offset on a % metric is in percentage points; on a price, a currency amount
+        unit.querySelector('option[value="abs"]').textContent =
+            metric.selectedOptions[0].dataset.unit === '%' ? 'pts' : 'amount';
+        row.querySelector('.condition-plus').style.display = comparing ? '' : 'none';
+        unit.style.display = comparing ? '' : 'none';
+        value.required = !comparing;
+        value.placeholder = comparing ? 'offset (optional)' : 'value';
+    }
+    conditions.querySelectorAll('.condition-row').forEach(syncRow);
+    conditions.addEventListener('change', function (e) {
+        const row = e.target.closest('.condition-row');
+        if (row) syncRow(row);
+    });
+
+    document.getElementById('addCondition').addEventListener('click', function () {
+        conditions.appendChild(document.getElementById('conditionTemplate').content.cloneNode(true));
+        syncRow(conditions.lastElementChild);
+    });
+    conditions.addEventListener('click', function (e) {
+        if (!e.target.classList.contains('remove-condition')) return;
+        if (conditions.querySelectorAll('.condition-row').length > 1) {
+            e.target.closest('.condition-row').remove();
+        }
+    });
+
+    function esc(s) {
+        const d = document.createElement('div');
+        d.textContent = s == null ? '' : String(s);
+        return d.innerHTML;
+    }
+
+    function badge(result) {
+        if (result === true)  return '<span class="badge badge-success">match</span>';
+        if (result === false) return '<span class="badge badge-neutral">no</span>';
+        return '<span class="badge badge-warning">missing data</span>';
+    }
+
+    document.getElementById('testBtn').addEventListener('click', async function () {
+        previewBody.innerHTML = '<p style="color:var(--text-muted);">Evaluating…</p>';
+        try {
+            const resp = await fetch('{% url "alerts:rule_preview_api" %}', { method: 'POST', body: new FormData(form) });
+            const data = await resp.json();
+            if (data.errors) {
+                previewBody.innerHTML = data.errors.map(e => `<div class="alert alert-danger">${esc(e)}</div>`).join('');
+                return;
+            }
+            if (!data.rows.length) {
+                previewBody.innerHTML = '<p style="color:var(--text-muted);">No companies in this scope yet — add some to your wishlist or portfolio.</p>';
+                return;
+            }
+            const matches = data.rows.filter(r => r.result === true).length;
+            const headers = data.rows[0].values.map(v => `<th class="text-right">${esc(v.label)}</th>`).join('');
+            const body = data.rows.map(r => `
+                <tr>
+                    <td><strong>${esc(r.symbol)}</strong>${r.owned ? ' <span class="badge badge-accent">owned</span>' : ''}
+                        ${r.missing_reason ? `<div style="font-size:0.72rem;color:var(--warning);">${esc(r.missing_reason)}</div>` : ''}</td>
+                    ${r.values.map(v => `<td class="text-right" style="color:${v.passes === true ? 'var(--positive)' : v.passes === false ? 'var(--text-secondary)' : 'var(--warning)'};font-weight:${v.passes ? 600 : 400};">${esc(v.value)}</td>`).join('')}
+                    <td>${badge(r.result)}</td>
+                </tr>`).join('');
+            previewBody.innerHTML = `
+                <p style="margin-bottom:10px;"><strong>${matches}</strong> of ${data.rows.length} compan${data.rows.length === 1 ? 'y' : 'ies'} match today.</p>
+                <div class="table-wrap"><table class="data-table">
+                    <thead><tr><th>Symbol</th>${headers}<th></th></tr></thead>
+                    <tbody>${body}</tbody>
+                </table></div>`;
+        } catch (err) {
+            previewBody.innerHTML = `<div class="alert alert-danger">Test failed: ${esc(err)}</div>`;
+        }
+    });
+})();
+</script>
+{% endblock %}

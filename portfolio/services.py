@@ -1007,7 +1007,10 @@ class PortfolioCalculationService:
             else:
                 error_msg = f"Stock symbol '{original_symbol}' not found."
 
-                if result.get('errors'):
+                suggestions = PortfolioCalculationService.suggest_symbols(original_symbol)
+                if suggestions:
+                    error_msg += f" Did you mean: {', '.join(suggestions)}?"
+                elif result.get('errors'):
                     error_msg += f" Errors: {', '.join(result['errors'])}"
                 else:
                     error_msg += " Please verify the symbol is correct."
@@ -1019,6 +1022,33 @@ class PortfolioCalculationService:
             error_msg = f"Error fetching stock '{symbol}': {str(e)}"
             logger.error(f"Error auto-fetching stock {symbol}: {str(e)}")
             return (False, error_msg, None)
+
+    @staticmethod
+    def suggest_symbols(symbol: str, limit: int = 4) -> list[str]:
+        """
+        Yahoo symbols matching an unknown one, as "EGLN.L (LSE, iShares Physical Gold ETC)".
+        Users often type the exchange suffix their broker uses (EGLN.UK, GBSE.IT),
+        which Yahoo doesn't know (it wants EGLN.L, GBSE.MI), so search on the bare ticker.
+        Best effort: returns [] on any error.
+        """
+        import yfinance as yf
+
+        base = symbol.split('.')[0]
+        try:
+            quotes = yf.Search(base, max_results=10, news_count=0).quotes
+        except Exception:
+            return []
+        out = []
+        for q in quotes:
+            sym = q.get('symbol') or ''
+            # Only same-ticker listings; skip Cboe Europe (.XC/.XD) feeds, which have no history
+            if sym.split('.')[0] != base or sym.upper() == symbol.upper() or sym.endswith(('.XC', '.XD')):
+                continue
+            name = q.get('shortname') or q.get('longname') or ''
+            out.append(f"{sym} ({q.get('exchange', '')}{', ' + name if name else ''})")
+            if len(out) == limit:
+                break
+        return out
 
     @staticmethod
     def _shares_held_on_date(portfolio, symbol, as_of_date):
@@ -1100,7 +1130,7 @@ class PortfolioCalculationService:
             from django.db import close_old_connections
             try:
                 fetcher.save_dividends(symbol)
-                fetcher.save_financial_metrics(symbol)   # also updates dividend_rate
+                fetcher.save_financial_metrics(symbol, include_history=False)   # also updates dividend_rate
                 return symbol
             finally:
                 # These threads aren't request threads, so Django never closes
