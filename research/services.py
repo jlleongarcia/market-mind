@@ -1044,6 +1044,43 @@ class StockDataFetcher:
             return None
         return float(sum(amounts))
 
+    @staticmethod
+    def _statement_fcf_and_dividends(ticker):
+        """
+        (free cash flow, dividends paid) from the cash flow statement, as
+        positive numbers in the stock's currency, or None where unavailable.
+
+        Trailing twelve months (sum of the last 4 quarters) when all four are
+        reported, otherwise the latest annual statement. TTM is preferred
+        because an annual figure can be a year old and distorted by one-offs
+        (KO's 2024 tax deposit made its annual FCF payout read 166% vs 79% TTM).
+        """
+        def ttm(df, row):
+            if df is None or df.empty or row not in df.index:
+                return None
+            values = df.loc[row].iloc[:4]
+            return None if len(values) < 4 or values.isna().any() else float(values.sum())
+
+        def annual(df, row):
+            if df is None or df.empty or row not in df.index:
+                return None
+            values = df.loc[row].dropna()
+            return float(values.iloc[0]) if len(values) else None
+
+        def fetch(attr):
+            try:
+                return getattr(ticker, attr)
+            except Exception as e:
+                logger.warning(f"Could not fetch {attr} for {ticker.ticker}: {e}")
+                return None
+
+        quarterly = fetch('quarterly_cashflow')
+        fcf, paid = ttm(quarterly, 'Free Cash Flow'), ttm(quarterly, 'Cash Dividends Paid')
+        if fcf is None:
+            yearly = fetch('cashflow')
+            fcf, paid = annual(yearly, 'Free Cash Flow'), annual(yearly, 'Cash Dividends Paid')
+        return fcf, (abs(paid) if paid else None)
+
     def fetch_financial_metrics(self, symbol: str) -> Optional[Dict]:
         """
         Fetch financial metrics from yfinance
@@ -1088,23 +1125,20 @@ class StockDataFetcher:
                     div_rate = self._derive_dividend_rate_from_history(stock)
             metrics['dividend_rate'] = div_rate if div_rate else None
 
-            # FCF Payout Ratio - calculate from FCF and dividend data
-            fcf = info.get('freeCashflow')
+            # FCF Payout Ratio = dividends paid / free cash flow, both from the
+            # cash flow statement. Not info['freeCashflow']: that's Yahoo's
+            # levered FCF and can be wildly off (MSFT $3.0B vs $67B real,
+            # which read as a 972% payout).
+            fcf, dividends_paid = self._statement_fcf_and_dividends(ticker)
             metrics['fcf'] = fcf
             metrics['fcf_payout_ratio'] = None
 
             if fcf and fcf > 0:
-                try:
-                    # Get shares outstanding to calculate total dividends
-                    shares_outstanding = info.get('sharesOutstanding')
-
-                    if div_rate and shares_outstanding:
-                        total_dividends = div_rate * shares_outstanding
-                        fcf_payout = (total_dividends / fcf) * 100
-                        metrics['fcf_payout_ratio'] = min(fcf_payout, 999.99)  # Cap at 999.99%
-                        logger.info(f"FCF Payout Ratio for {symbol}: {metrics['fcf_payout_ratio']:.2f}%")
-                except Exception as e:
-                    logger.warning(f"Could not calculate FCF payout ratio for {symbol}: {str(e)}")
+                if dividends_paid is None and div_rate and info.get('sharesOutstanding'):
+                    dividends_paid = div_rate * info['sharesOutstanding']
+                if dividends_paid:
+                    metrics['fcf_payout_ratio'] = min(dividends_paid / fcf * 100, 999.99)  # Cap at 999.99%
+                    logger.info(f"FCF Payout Ratio for {symbol}: {metrics['fcf_payout_ratio']:.2f}%")
 
             # Correct yield derived from dividend_rate / price (avoids yfinance % format ambiguity)
             current_price = info.get('currentPrice') or info.get('regularMarketPrice')

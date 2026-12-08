@@ -6,6 +6,7 @@ loose-coupling convention of the portfolio app.
 """
 from django.contrib.auth.models import User
 from django.db import models
+from django.utils import timezone
 
 
 class WishlistItem(models.Model):
@@ -175,6 +176,11 @@ class NotificationSettings(models.Model):
     telegram_enabled = models.BooleanField(default=False)
     telegram_chat_id = models.CharField(max_length=32, blank=True)
     telegram_link_token = models.CharField(max_length=64, blank=True)
+    # When each channel was last switched on. Alerts created before that are
+    # never sent on it, so turning a channel back on doesn't deliver a backlog
+    # from the days it was off (failed sends are still retried, see send_digest).
+    email_enabled_at = models.DateTimeField(null=True, blank=True)
+    telegram_enabled_at = models.DateTimeField(null=True, blank=True)
 
     warn_dividend_cut = models.BooleanField(default=True)
     warn_dividend_freeze = models.BooleanField(default=True)
@@ -185,6 +191,15 @@ class NotificationSettings(models.Model):
 
     def __str__(self):
         return f"{self.user.username} — notification settings"
+
+    def set_channels(self, email, telegram):
+        """Switch channels on/off, stamping the time a channel is switched on."""
+        now = timezone.now()
+        if email and not self.email_enabled:
+            self.email_enabled_at = now
+        if telegram and not self.telegram_enabled:
+            self.telegram_enabled_at = now
+        self.email_enabled, self.telegram_enabled = email, telegram
 
     @classmethod
     def for_user(cls, user):

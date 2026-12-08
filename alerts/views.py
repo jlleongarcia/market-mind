@@ -330,8 +330,10 @@ def notification_settings_view(request):
         action = request.POST.get('action', 'save')
 
         if action == 'save':
-            prefs.email_enabled = request.POST.get('email_enabled') == 'on'
-            prefs.telegram_enabled = request.POST.get('telegram_enabled') == 'on' and bool(prefs.telegram_chat_id)
+            prefs.set_channels(
+                email=request.POST.get('email_enabled') == 'on',
+                telegram=request.POST.get('telegram_enabled') == 'on' and bool(prefs.telegram_chat_id),
+            )
             prefs.save()
             messages.success(request, 'Notification settings saved.')
 
@@ -347,7 +349,7 @@ def notification_settings_view(request):
                 return redirect('alerts:notification_settings_view')
             if chat_id:
                 prefs.telegram_chat_id = chat_id
-                prefs.telegram_enabled = True
+                prefs.set_channels(email=prefs.email_enabled, telegram=True)
                 prefs.telegram_link_token = ''
                 prefs.save()
                 try:

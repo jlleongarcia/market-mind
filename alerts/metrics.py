@@ -20,7 +20,7 @@ METRIC_CATEGORIES = [
         ('price', 'Price', ''),
         ('week52_low', '52-week low', ''),
         ('week52_high', '52-week high', ''),
-        ('week52_percentile', 'Position in 52-week range (0 = low, 100 = high)', ''),
+        ('week52_percentile', '52-week range position', '0–100'),  # 0 = at the low, 100 = at the high
         ('avg_cost', 'My average cost', ''),
         ('pe', 'P/E ratio', ''),
     ]),

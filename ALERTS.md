@@ -32,13 +32,14 @@ Grouped as the rule editor shows them:
 |---|---|---|
 | Price & valuation | Price | Last close, in the stock's own currency |
 | | 52-week low / high | From daily lows/highs over the last 365 days |
-| | Position in 52-week range | `0` = at the 52-week low, `100` = at the high. `≤ 33` = low third of the range |
+| | 52-week range position (0–100) | `0` = at the 52-week low, `100` = at the high. `≤ 33` = low third of the range |
 | | My average cost | Quantity-weighted across all your portfolios; owned stocks only |
 | | P/E ratio | Trailing P/E |
 | Dividend yield | Dividend yield (%) | Forward yield at the last close (see below) |
 | | 5-year average yield (%) | Daily forward yield averaged over 5 years |
 | | My best buy yield (%) | Highest `buy_yield` across your BUY transactions; owned stocks only |
-| Dividend safety & growth | Payout ratio, FCF payout ratio (%) | From `FinancialMetrics` |
+| Dividend safety & growth | Payout ratio (%) | Yahoo's `payoutRatio` (dividends ÷ earnings) |
+| | FCF payout ratio (%) | Dividends paid ÷ free cash flow, both from the cash flow statement: trailing 12 months (last 4 quarters), or the latest annual statement if a quarter is missing. Empty when FCF is negative or not reported (most ETFs) |
 | | 5-year dividend growth (%) | Annualised (CAGR) |
 | | Chowder number | Yield + 5-year dividend growth |
 
@@ -59,7 +60,7 @@ portfolio, both, or one symbol) and a **cooldown**.
 Every condition has the same shape, **metric · operator · target**, where the
 target is either:
 
-- **a number**: `P/E ratio < 20`, `Position in 52-week range ≤ 33`
+- **a number**: `P/E ratio < 20`, `52-week range position ≤ 33`
 - **another metric, optionally shifted by an offset**, either relative (`%`)
   or in the metric's own unit (`pts` for yields and payouts, `amount` for prices):
 
@@ -99,7 +100,9 @@ never needs a migration.
 - **Missing or stale data never counts as a match.** Metrics older than 5 days
   (or price data older than 5 days) are treated as unknown. A rule that can't
   be evaluated leaves its state untouched, so a one-day data gap neither
-  re-arms nor fires it, and the digest lists it under "couldn't evaluate."
+  re-arms nor fires it, and the digest lists it under "couldn't evaluate"
+  with what was missing (e.g. `SCHD: no Chowder number`, or
+  `ATO: My best buy yield: you don't own it`).
 - Editing a rule's conditions resets its state, so it re-evaluates fresh.
 
 For owned stocks, every alert adds your current yield vs your best buy yield
@@ -129,7 +132,9 @@ delivery channels below.
 ## Delivery
 
 One digest per user per run, on each enabled channel. Events that fail to send
-(e.g. SMTP down) are retried by the next runs for up to 3 days.
+(e.g. SMTP down) are retried by the next runs for up to 3 days. Alerts created
+while a channel was switched off are never sent on it, so turning a channel
+back on doesn't deliver a backlog.
 
 **Email** uses the existing `EMAIL_*` settings.
 

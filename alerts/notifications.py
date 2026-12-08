@@ -123,8 +123,16 @@ def send_digest(user, unevaluated):
     recent = AlertEvent.objects.filter(user=user, created_at__gte=since).order_by('created_at')
     status = []
 
+    def pending_for(flag, enabled_at):
+        # Retry failed sends for RETRY_WINDOW_DAYS, but never deliver alerts
+        # created while the channel was switched off.
+        events = recent.filter(**{flag: False})
+        if enabled_at:
+            events = events.filter(created_at__gte=enabled_at)
+        return list(events)
+
     if prefs.email_enabled and user.email:
-        pending = list(recent.filter(emailed=False))
+        pending = pending_for('emailed', prefs.email_enabled_at)
         if pending:
             try:
                 send_mail(
@@ -142,7 +150,7 @@ def send_digest(user, unevaluated):
                 status.append('email failed')
 
     if prefs.telegram_enabled and prefs.telegram_chat_id and telegram_configured():
-        pending = list(recent.filter(telegrammed=False))
+        pending = pending_for('telegrammed', prefs.telegram_enabled_at)
         if pending:
             try:
                 send_telegram(prefs.telegram_chat_id, compose_digest(pending, unevaluated))

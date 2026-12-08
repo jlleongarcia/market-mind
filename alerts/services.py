@@ -93,6 +93,31 @@ def evaluate_rule(match, conditions, snapshot):
     return None if None in results else True
 
 
+# Metrics that only exist for companies you own
+OWNED_ONLY_METRICS = {'avg_cost', 'best_buy_yield'}
+
+
+def missing_reasons(conditions, snapshot):
+    """
+    Why a rule couldn't be evaluated for a symbol, e.g. {"metrics stale (…)"} or
+    {"no Chowder number", "My best buy yield: you don't own it"} — named so
+    the digest says what's missing instead of a bare "missing data".
+    """
+    if snapshot.get('missing_reason'):
+        return {snapshot['missing_reason']}
+    reasons = set()
+    for c in conditions:
+        metric, _, _, compare, _ = _unpack(c)
+        for key in (metric, compare):
+            if key and snapshot.get(key) is None:
+                label = METRIC_LABELS.get(key, key)
+                if key in OWNED_ONLY_METRICS and not snapshot.get('owned'):
+                    reasons.add(f"{label}: you don't own it")
+                else:
+                    reasons.add(f"no {label}")
+    return reasons or {'missing data'}
+
+
 def rule_symbols(scope, symbol, wishlist, owned):
     if scope == 'SYMBOL':
         return {symbol.upper()} if symbol else set()
@@ -338,14 +363,14 @@ class AlertEngine:
                 if result is None:
                     # Leave state untouched so a one-day data gap neither
                     # re-arms nor fires the rule.
-                    unevaluated[symbol] = snap['missing_reason'] or 'missing data'
+                    unevaluated.setdefault(symbol, set()).update(missing_reasons(conditions, snap))
                     continue
                 if self._transition(user, f"rule:{rule.id}", symbol, result, rule.cooldown_days, rule=rule):
                     headline = f"{rule.name}: {describe_conditions(conditions, snap)}"
                     events.append(self._event(user, 'RULE', symbol, self._message(symbol, snap, headline), snap, rule=rule))
 
         events.extend(self._dividend_events(user, settings, owned, snapshots))
-        return events, unevaluated
+        return events, {symbol: '; '.join(sorted(reasons)) for symbol, reasons in unevaluated.items()}
 
     def _dividend_events(self, user, settings, owned, snapshots):
         """Dividend cut / freeze / ex-dividend for owned stocks, each reported once per occurrence."""

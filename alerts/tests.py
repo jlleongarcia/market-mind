@@ -19,7 +19,7 @@ from .metrics import build_snapshots
 from .models import AlertCondition, AlertEvent, AlertRule, AlertState, NotificationSettings, WishlistItem
 from .notifications import _chunks, send_digest
 from .services import (
-    AlertEngine, describe_target, detect_cut, detect_freeze, evaluate_rule, regular_dividend_series,
+    AlertEngine, describe_target, detect_cut, missing_reasons, detect_freeze, evaluate_rule, regular_dividend_series,
 )
 
 
@@ -68,6 +68,14 @@ class EvaluateRuleTests(TestCase):
         # price ≤ my average cost − 10% → 45 ≤ 45
         self.assertTrue(evaluate_rule('ALL', [('price', 'lte', -10, 'avg_cost', 'pct')], snap))
         self.assertFalse(evaluate_rule('ALL', [('price', 'lte', -11, 'avg_cost', 'pct')], snap))
+
+    def test_missing_reasons_name_the_metric(self):
+        conds = [('chowder', 'gte', 9), ('yield', 'gt', 0, 'best_buy_yield')]
+        self.assertEqual(
+            missing_reasons(conds, {'chowder': None, 'yield': 3.0, 'best_buy_yield': None, 'owned': False}),
+            {'no Chowder number', "My best buy yield: you don't own it"},
+        )
+        self.assertEqual(missing_reasons(conds, {'missing_reason': 'price stale'}), {'price stale'})
 
     def test_describe_target(self):
         self.assertEqual(describe_target(Decimal('33'), ''), '33')
@@ -247,11 +255,50 @@ class DigestTests(TestCase):
         send_digest(self.user, {})
         self.assertEqual(len(mail.outbox), 0)
 
+    def test_reenabling_email_skips_the_backlog_but_retries_failures(self):
+        prefs = NotificationSettings.objects.create(user=self.user, email_enabled=False)
+        AlertEvent.objects.create(user=self.user, kind='RULE', symbol='KO', message='while off')
+        send_digest(self.user, {})
+        prefs.set_channels(email=True, telegram=False); prefs.save()
+        failed = AlertEvent.objects.create(user=self.user, kind='RULE', symbol='PEP', message='failed send')
+        self.assertTrue(prefs.email_enabled_at <= failed.created_at)
+        send_digest(self.user, {})
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('failed send', mail.outbox[0].body)
+        self.assertNotIn('while off', mail.outbox[0].body)
+
     def test_telegram_chunks_never_exceed_limit(self):
         text = '\n\n'.join('x' * 1000 for _ in range(10))
         chunks = _chunks(text)
         self.assertTrue(all(len(c) <= 4096 for c in chunks))
         self.assertEqual(''.join(chunks).count('x'), 10000)
+
+
+class StatementFcfTests(TestCase):
+    """FCF payout uses the cash flow statement, not Yahoo's info['freeCashflow']."""
+
+    class FakeTicker:
+        ticker = 'X'
+
+        def __init__(self, quarterly, yearly):
+            self.quarterly_cashflow, self.cashflow = quarterly, yearly
+
+    @staticmethod
+    def _cf(fcf, paid):
+        cols = pd.date_range(end='2026-09-30', periods=len(fcf), freq='QE')[::-1]
+        return pd.DataFrame([fcf, paid], index=['Free Cash Flow', 'Cash Dividends Paid'], columns=cols)
+
+    def test_ttm_from_last_four_quarters(self):
+        t = self.FakeTicker(self._cf([10, 20, 30, 40, 999], [-5, -5, -5, -5, -999]), None)
+        self.assertEqual(StockDataFetcher._statement_fcf_and_dividends(t), (100.0, 20.0))
+
+    def test_falls_back_to_annual_when_quarters_incomplete(self):
+        t = self.FakeTicker(self._cf([10, 20, float('nan'), 40], [-5, -5, -5, -5]), self._cf([67, 60], [-26, -24]))
+        self.assertEqual(StockDataFetcher._statement_fcf_and_dividends(t), (67.0, 26.0))
+
+    def test_nothing_reported(self):
+        empty = pd.DataFrame()
+        self.assertEqual(StockDataFetcher._statement_fcf_and_dividends(self.FakeTicker(empty, empty)), (None, None))
 
 
 class PriceHistorySummaryTests(TestCase):
