@@ -13,6 +13,9 @@ All commands run inside the web container (`market-mind-web-1`) via `docker exec
 - [x] Migrations applied. The container's entrypoint runs `migrate --noinput` on every start, so no manual step is needed. Verify with:
   `docker exec market-mind-web-1 python manage.py showmigrations alerts research` (`alerts 0001_initial` and `research 0016_financialmetrics_price_history` marked `[X]`)
 - [ ] After rebuilding with the metric-comparison change: `alerts 0002_alertcondition_compare_metric` shows `[X]` in `showmigrations alerts`
+- [ ] After rebuilding with the uniform-conditions change: `alerts 0003_uniform_conditions` shows `[X]`, and:
+  - [ ] "BUY ASAP" now reads `Dividend yield > 5-year average yield` (was "Yield vs its 5y average > 0") and Test now gives the same matches as before
+  - [ ] No "Dividend not covered" rule was added for you (you already have "Company out of FCF"); the other two users each got one
 - [x] `docker exec market-mind-web-1 python manage.py migrate --check` exits with no output (nothing pending)
 - [x] App loads, no errors in `docker logs market-mind-web-1`
 - [x] Sidebar shows a new **Alerts** section: Wishlist, Alert Rules, Alert History
@@ -37,7 +40,7 @@ All commands run inside the web container (`market-mind-web-1`) via `docker exec
 - [x] Add a stock that's already in the DB (e.g. one you own): it appears instantly with the **owned** badge
 - [x] Add a stock that's never been tracked: it takes a few seconds and arrives with metrics filled
 - [x] Add an invalid symbol (e.g. `ZZZZZZ`): you get an error message and nothing is created
-- [ ] Add a symbol with a broker-style suffix (e.g. `EGLN.UK`, `GBSE.IT`): the error suggests the Yahoo symbol (`EGLN.L`, `GBSE.MI`), and adding that works
+- [x] Add a symbol with a broker-style suffix (e.g. `EGLN.UK`, `GBSE.IT`): the error suggests the Yahoo symbol (`EGLN.L`, `GBSE.MI`), and adding that works
 - [x] Adding the same symbol twice shows "already on your wishlist"
 - [x] Lower-case input (`ko`) is saved as `KO`
 - [x] Edit a note → Save → it persists after a reload
@@ -64,6 +67,12 @@ All commands run inside the web container (`market-mind-web-1`) via `docker exec
 - [x] Edit an existing rule: values show cleanly (`33`, not `33.0000`)
 - [x] Pause / Enable toggles; a paused rule looks faded and is skipped by the engine
 - [x] Delete removes the rule; its past events stay in History, still showing the rule name
+- [ ] Metric dropdown is grouped: **Price & valuation**, **Dividend yield**, **Dividend safety & growth**
+- [ ] A new rule starts as `Dividend yield > 5-year average yield`
+- [ ] Choosing another metric as the target shows `+ [offset] [% | pts]` (`amount` instead of `pts` for prices); choosing "a number" hides them
+- [ ] `Dividend yield > 5-year average yield + 10 %` matches only stocks at least 10% above their average (check one by hand)
+- [ ] `Price ≤ My average cost − 10 %` (negative offset) shows as `My average cost − 10%` in the rules list
+- [ ] **Dividend not covered** preset creates a Portfolio / ANY / 30-day rule with both payout conditions
 
 ## 4. Alert rules — "Test now"
 
@@ -76,7 +85,7 @@ All commands run inside the web container (`market-mind-web-1`) via `docker exec
   - [ ] Both
   - [ ] Single symbol
 - [ ] ALL vs ANY gives different results on the same conditions
-- [ ] "Price vs my average cost" only has values for owned stocks
+- [ ] "My average cost" only has values for owned stocks
 - [ ] A comparison column shows both sides (e.g. `3.30% vs 3.00%`)
 - [ ] `Dividend yield > My best buy yield` on a wishlist-only stock shows "missing data", not "no"
 - [ ] Testing sends nothing and creates nothing (History stays empty)
@@ -102,16 +111,17 @@ All commands run inside the web container (`market-mind-web-1`) via `docker exec
 - [ ] Cooldown test (needs a few days, or the Django shell): a rule that flips false → true within its cooldown does **not** re-fire
 - [ ] Missing data: a stock with stale metrics appears under "couldn't evaluate" in the summary and doesn't fire
 
-## 7. Built-in warnings (owned stocks only)
+## 7. Dividend events (owned stocks only)
 
-- [ ] **Payout > 100%:** pick an owned stock with a payout ratio above 100% (or temporarily edit it in admin) → run → one PAYOUT_HIGH warning; run again → silent
-- [ ] The same stock on the wishlist only (not owned) → no warning
+- [ ] The switches are at the bottom of **Alert Rules** (Dividend events), and Notification settings only shows channels
+- [ ] Saving the switches keeps them after a reload; saving Notification settings doesn't change them
+- [ ] **Dividend not covered** rule: an owned stock with payout above 100% (or temporarily edited in admin) fires once; run again → silent; the same stock only on the wishlist → nothing
 - [ ] **Dividend freeze:** a holding with 5+ equal quarterly payments fires once; running again stays silent
 - [ ] **Dividend cut:** a holding whose latest payment dropped within the last 120 days fires once
 - [ ] **Variable payers (BHP etc.):** check how noisy the cut warnings are; tell me if the 1% tolerance needs changing
 - [ ] ETFs never get cut or freeze warnings
-- [ ] **Ex-dividend:** enable it in settings with N days → a holding with an ex-date in that window fires once per ex-date
-- [ ] Turning each warning off in settings stops it
+- [ ] **Ex-dividend:** enable it with N days → a holding with an ex-date in that window fires once per ex-date
+- [ ] Turning each switch off stops it
 
 ## 8. Email
 

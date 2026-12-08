@@ -14,27 +14,50 @@ from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
-from .metrics import COMPARE_GROUPS, METRIC_LABELS, METRICS, build_snapshots, can_compare, owned_symbols
+from .metrics import (
+    COMPARE_GROUPS, METRIC_CATEGORIES, METRIC_LABELS, METRICS, build_snapshots, can_compare, owned_symbols,
+)
 from .models import AlertCondition, AlertEvent, AlertRule, NotificationSettings, WishlistItem
 from .notifications import (
     TelegramError, find_telegram_chat_id, send_telegram, telegram_configured, telegram_link_url,
 )
 from .services import OPERATORS, preview_rule
 
+# Conditions are (metric, operator, value[, compare_metric, offset_unit]);
+# any other key overrides the AlertRule default.
 PRESETS = {
     'yield_above_avg': {
-        'name': 'Yield above its 5y average',
-        'conditions': [('yield_vs_5y_avg', 'gt', Decimal('0'))],
+        'name': 'Yield above its 5-year average',
+        'conditions': [('yield', 'gt', Decimal('0'), 'avg_yield_5y', 'pct')],
     },
     'low_third_52w': {
-        'name': 'Low third of its 52-week range',
+        'name': 'Price in the low third of its 52-week range',
         'conditions': [('week52_percentile', 'lte', Decimal('33'))],
     },
     'yield_and_low_third': {
-        'name': 'Yield above 5y average AND low third of 52-week range',
-        'conditions': [('yield_vs_5y_avg', 'gt', Decimal('0')), ('week52_percentile', 'lte', Decimal('33'))],
+        'name': 'Yield above 5-year average and price in low third of 52-week range',
+        'conditions': [
+            ('yield', 'gt', Decimal('0'), 'avg_yield_5y', 'pct'),
+            ('week52_percentile', 'lte', Decimal('33')),
+        ],
+    },
+    'not_covered': {
+        'name': "Dividend not covered (payout above 100%)",
+        'scope': 'PORTFOLIO',
+        'match': 'ANY',
+        'cooldown_days': 30,
+        'conditions': [('payout_ratio', 'gt', Decimal('100')), ('fcf_payout_ratio', 'gt', Decimal('100'))],
     },
 }
+
+
+def _create_conditions(rule, conditions):
+    for metric, op, value, *rest in conditions:
+        AlertCondition.objects.create(
+            rule=rule, metric=metric, operator=op, value=value,
+            compare_metric=rest[0] if rest else '',
+            offset_unit=rest[1] if len(rest) > 1 else 'abs',
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -119,9 +142,10 @@ def _parse_rule_form(post):
     valid_metrics = {key for key, _, _ in METRICS}
     conditions = []
     metrics, ops, values = post.getlist('metric'), post.getlist('operator'), post.getlist('value')
-    compares = post.getlist('compare')
+    compares, units = post.getlist('compare'), post.getlist('offset_unit')
     compares += [''] * (len(metrics) - len(compares))
-    for metric, op, raw, compare in zip(metrics, ops, values, compares):
+    units += ['abs'] * (len(metrics) - len(units))
+    for metric, op, raw, compare, unit in zip(metrics, ops, values, compares, units):
         raw = raw.strip()
         if not raw:
             if not compare:
@@ -138,7 +162,9 @@ def _parse_rule_form(post):
         if compare and not can_compare(metric, compare):
             errors.append(f'{METRIC_LABELS[metric]} can\'t be compared with {METRIC_LABELS.get(compare, compare)}.')
             continue
-        conditions.append((metric, op, value, compare))
+        if not compare or unit not in ('abs', 'pct'):
+            unit = 'abs'
+        conditions.append((metric, op, value, compare, unit))
     if not conditions:
         errors.append('Add at least one condition.')
     return fields, conditions, errors
@@ -162,18 +188,30 @@ def rules_view(request):
         elif action == 'preset' and request.POST.get('preset') in PRESETS:
             preset = PRESETS[request.POST['preset']]
             with transaction.atomic():
-                rule = AlertRule.objects.create(user=request.user, name=preset['name'])
-                for metric, op, value in preset['conditions']:
-                    AlertCondition.objects.create(rule=rule, metric=metric, operator=op, value=value)
+                rule = AlertRule.objects.create(
+                    user=request.user, **{k: v for k, v in preset.items() if k != 'conditions'}
+                )
+                _create_conditions(rule, preset['conditions'])
             messages.success(request, f'Rule "{rule.name}" created — tweak it below if you like.')
             return redirect('alerts:rule_edit_view', pk=rule.pk)
+        elif action == 'dividend_events':
+            prefs = NotificationSettings.for_user(request.user)
+            for flag in ('warn_dividend_cut', 'warn_dividend_freeze', 'warn_ex_dividend'):
+                setattr(prefs, flag, request.POST.get(flag) == 'on')
+            try:
+                prefs.ex_dividend_days = min(60, max(1, int(request.POST.get('ex_dividend_days') or 7)))
+            except ValueError:
+                pass
+            prefs.save()
+            messages.success(request, 'Dividend event alerts saved.')
         return redirect('alerts:rules_view')
 
     rules = AlertRule.objects.filter(user=request.user).prefetch_related('conditions')
     return render(request, 'alerts/rules.html', {
         'rules': rules,
-        'metric_labels': {key: label for key, label, _ in METRICS},
+        'metric_labels': METRIC_LABELS,
         'presets': PRESETS,
+        'prefs': NotificationSettings.for_user(request.user),
     })
 
 
@@ -194,7 +232,10 @@ def rule_edit_view(request, pk=None):
         if errors:
             for e in errors:
                 messages.error(request, e)
-            form_conditions = [{'metric': m, 'operator': o, 'value': v, 'compare': c} for m, o, v, c in conditions]
+            form_conditions = [
+                {'metric': m, 'operator': o, 'value': v, 'compare': c, 'offset_unit': u}
+                for m, o, v, c, u in conditions
+            ]
             return render(request, 'alerts/rule_form.html', _rule_form_context(rule, fields, form_conditions))
 
         with transaction.atomic():
@@ -204,10 +245,7 @@ def rule_edit_view(request, pk=None):
                 setattr(rule, key, value)
             rule.save()
             rule.conditions.all().delete()
-            for metric, op, value, compare in conditions:
-                AlertCondition.objects.create(
-                    rule=rule, metric=metric, operator=op, value=value, compare_metric=compare
-                )
+            _create_conditions(rule, conditions)
             # Conditions changed, so yesterday's "currently matching" no
             # longer means anything — let every symbol be re-evaluated fresh.
             rule.states.all().delete()
@@ -217,12 +255,15 @@ def rule_edit_view(request, pk=None):
     if rule:
         fields = {f: getattr(rule, f) for f in ('name', 'scope', 'symbol', 'match', 'is_active', 'cooldown_days')}
         form_conditions = [
-            {'metric': c.metric, 'operator': c.operator, 'value': c.value, 'compare': c.compare_metric}
+            {'metric': c.metric, 'operator': c.operator, 'value': c.value,
+             'compare': c.compare_metric, 'offset_unit': c.offset_unit}
             for c in rule.conditions.all()
         ]
     else:
         fields = {'name': '', 'scope': 'BOTH', 'symbol': '', 'match': 'ALL', 'is_active': True, 'cooldown_days': 7}
-        form_conditions = [{'metric': 'yield_vs_5y_avg', 'operator': 'gt', 'value': '', 'compare': ''}]
+        form_conditions = [
+            {'metric': 'yield', 'operator': 'gt', 'value': '', 'compare': 'avg_yield_5y', 'offset_unit': 'pct'}
+        ]
     return render(request, 'alerts/rule_form.html', _rule_form_context(rule, fields, form_conditions))
 
 
@@ -236,9 +277,12 @@ def _rule_form_context(rule, fields, conditions):
         'rule': rule,
         'fields': fields,
         'conditions': conditions,
-        # (key, label, unit, compare group or '') — the group drives which
-        # metrics the "compared to" dropdown offers for each row
-        'metrics': [(key, label, unit, COMPARE_GROUPS.get(key, '')) for key, label, unit in METRICS],
+        # [(category, [(key, label, unit, compare group or '')])] — the group
+        # drives which metrics each row's target dropdown offers
+        'metric_categories': [
+            (category, [(key, label, unit, COMPARE_GROUPS.get(key, '')) for key, label, unit in metrics])
+            for category, metrics in METRIC_CATEGORIES
+        ],
         'operators': [(key, symbol) for key, (_, symbol) in OPERATORS.items()],
         'scopes': AlertRule.SCOPE_CHOICES,
         'matches': AlertRule.MATCH_CHOICES,
@@ -286,13 +330,8 @@ def notification_settings_view(request):
         action = request.POST.get('action', 'save')
 
         if action == 'save':
-            for flag in ('email_enabled', 'warn_dividend_cut', 'warn_dividend_freeze', 'warn_payout', 'warn_ex_dividend'):
-                setattr(prefs, flag, request.POST.get(flag) == 'on')
+            prefs.email_enabled = request.POST.get('email_enabled') == 'on'
             prefs.telegram_enabled = request.POST.get('telegram_enabled') == 'on' and bool(prefs.telegram_chat_id)
-            try:
-                prefs.ex_dividend_days = min(60, max(1, int(request.POST.get('ex_dividend_days') or 7)))
-            except ValueError:
-                pass
             prefs.save()
             messages.success(request, 'Notification settings saved.')
 

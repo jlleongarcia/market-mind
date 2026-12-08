@@ -1,7 +1,11 @@
 <div class="condition-row" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-    <select name="metric" class="form-select condition-metric" style="flex:2 1 180px;">
-        {% for key, label, unit, group in metrics %}
-        <option value="{{ key }}" data-group="{{ group }}" {% if c.metric == key %}selected{% endif %}>{{ label }}{% if unit %} ({{ unit }}){% endif %}</option>
+    <select name="metric" class="form-select condition-metric" style="flex:2 1 200px;">
+        {% for category, metrics in metric_categories %}
+        <optgroup label="{{ category }}">
+            {% for key, label, unit, group in metrics %}
+            <option value="{{ key }}" data-group="{{ group }}" data-unit="{{ unit }}" {% if c.metric == key %}selected{% endif %}>{{ label }}{% if unit %} ({{ unit }}){% endif %}</option>
+            {% endfor %}
+        </optgroup>
         {% endfor %}
     </select>
     <select name="operator" class="form-select" style="flex:0 0 64px;">
@@ -9,13 +13,17 @@
         <option value="{{ key }}" {% if c.operator == key %}selected{% endif %}>{{ symbol }}</option>
         {% endfor %}
     </select>
-    <select name="compare" class="form-select condition-compare" style="flex:2 1 160px;" title="Compare with a number or with another metric">
+    <select name="compare" class="form-select condition-compare" style="flex:2 1 170px;" title="Compare with a number or with another metric">
         <option value="">a number</option>
-        {% for key, label, unit, group in metrics %}{% if group %}
+        {% for category, metrics in metric_categories %}{% for key, label, unit, group in metrics %}{% if group %}
         <option value="{{ key }}" data-group="{{ group }}" {% if c.compare == key %}selected{% endif %}>{{ label }}</option>
-        {% endif %}{% endfor %}
+        {% endif %}{% endfor %}{% endfor %}
     </select>
     <span class="condition-plus" style="color:var(--text-muted);">+</span>
     <input type="number" step="any" name="value" class="form-control condition-value" value="{{ c.value }}" style="flex:1 1 80px;">
+    <select name="offset_unit" class="form-select condition-unit" style="flex:0 0 96px;" title="% = relative to the compared metric; pts / amount = in its own unit">
+        <option value="pct" {% if c.offset_unit == 'pct' %}selected{% endif %}>%</option>
+        <option value="abs" {% if c.offset_unit != 'pct' %}selected{% endif %}>abs</option>
+    </select>
     <button type="button" class="btn btn-secondary btn-sm remove-condition" title="Remove">✕</button>
 </div>

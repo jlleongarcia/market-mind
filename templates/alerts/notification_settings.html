@@ -11,15 +11,15 @@
     </div>
     <h1 class="page-title">Notification Settings</h1>
     <p class="page-subtitle">
-        Where your daily alert digest goes, and which built-in warnings to get for companies you own.
-        Alerts are checked once each morning, using the previous market close.
+        Where your daily alert digest goes. What triggers an alert is set in
+        <a href="{% url 'alerts:rules_view' %}">Alert Rules</a>.
     </p>
 </div>
 
 <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;max-width:960px;" class="account-grid">
 
     <div class="card">
-        <div class="card-header"><span class="card-title">Channels &amp; warnings</span></div>
+        <div class="card-header"><span class="card-title">Channels</span></div>
         <div class="card-body">
             <form method="post">
                 {% csrf_token %}
@@ -40,38 +40,6 @@
                         <label class="form-check-label" for="telegram_enabled">Telegram digest</label>
                     </div>
                     {% if not prefs.telegram_chat_id %}<p class="form-hint">Connect Telegram on the right first.</p>{% endif %}
-                </div>
-
-                <hr style="border:none;border-top:1px solid var(--border);margin:18px 0;">
-                <p style="font-weight:600;font-size:0.875rem;margin-bottom:10px;">Warnings for companies you own</p>
-
-                <div class="form-group">
-                    <div class="form-check">
-                        <input type="checkbox" id="warn_dividend_cut" name="warn_dividend_cut" class="form-check-input" {% if prefs.warn_dividend_cut %}checked{% endif %}>
-                        <label class="form-check-label" for="warn_dividend_cut">Dividend cut</label>
-                    </div>
-                </div>
-                <div class="form-group">
-                    <div class="form-check">
-                        <input type="checkbox" id="warn_dividend_freeze" name="warn_dividend_freeze" class="form-check-input" {% if prefs.warn_dividend_freeze %}checked{% endif %}>
-                        <label class="form-check-label" for="warn_dividend_freeze">Dividend freeze</label>
-                    </div>
-                    <p class="form-hint">Same payment a full year plus one in a row: 5× for quarterly payers, 13× monthly, 3× semi-annual, 2× annual. Not checked for ETFs.</p>
-                </div>
-                <div class="form-group">
-                    <div class="form-check">
-                        <input type="checkbox" id="warn_payout" name="warn_payout" class="form-check-input" {% if prefs.warn_payout %}checked{% endif %}>
-                        <label class="form-check-label" for="warn_payout">Payout or FCF payout above 100%</label>
-                    </div>
-                </div>
-                <div class="form-group">
-                    <div class="form-check">
-                        <input type="checkbox" id="warn_ex_dividend" name="warn_ex_dividend" class="form-check-input" {% if prefs.warn_ex_dividend %}checked{% endif %}>
-                        <label class="form-check-label" for="warn_ex_dividend">Ex-dividend date within</label>
-                        <input type="number" name="ex_dividend_days" class="form-control" min="1" max="60"
-                               value="{{ prefs.ex_dividend_days }}" style="width:70px;padding:4px 8px;margin:0 6px;">
-                        days
-                    </div>
                 </div>
 
                 <button type="submit" class="btn btn-primary" style="width:100%;">Save settings</button>

@@ -1,6 +1,6 @@
 """
-Alert evaluation: user rules, built-in warnings for owned stocks, and the
-daily digest. Driven by the run_alerts management command (daily cron); the
+Alert evaluation: user rules, dividend event alerts (cut, freeze,
+ex-dividend) for owned stocks, and the daily digest. Driven by the run_alerts management command (daily cron); the
 preview helpers are also used by the rule editor's "Test now".
 """
 import logging
@@ -12,7 +12,7 @@ from django.contrib.auth.models import User
 from django.utils import timezone
 
 from .metrics import (
-    METRIC_LABELS, build_snapshots, format_value, owned_symbols, wishlist_symbols,
+    METRIC_LABELS, METRIC_UNITS, build_snapshots, format_value, owned_symbols, wishlist_symbols,
 )
 from .models import AlertEvent, AlertRule, AlertState, NotificationSettings
 
@@ -25,8 +25,6 @@ OPERATORS = {
     'gte': (operator.ge, '≥'),
 }
 
-# Days a built-in threshold warning (payout > 100%) stays quiet after firing
-WARNING_COOLDOWN_DAYS = 30
 # A cut is only reported while it's recent — on first run we don't want to
 # dig up a cut from years ago on a stock that hasn't paid since.
 CUT_RECENCY_DAYS = 120
@@ -40,23 +38,35 @@ CUT_TOLERANCE = 0.01
 # --------------------------------------------------------------------------- #
 
 def _unpack(condition):
-    """(metric, op, value, compare_metric) — compare_metric is optional in the tuple."""
+    """
+    (metric, op, value, compare_metric, offset_unit) from a condition tuple;
+    the last two are optional (a plain `metric op number` condition).
+    """
     metric, op, value, *rest = condition
-    return metric, op, value, (rest[0] if rest else '')
+    compare = rest[0] if rest else ''
+    unit = rest[1] if len(rest) > 1 and rest[1] else 'abs'
+    return metric, op, value, compare, unit
 
 
-def condition_target(threshold, compare, snapshot):
-    """The right-hand side's value: the number, or the other metric + offset (None if unknown)."""
+def condition_target(threshold, compare, snapshot, unit='abs'):
+    """
+    The right-hand side's value: the number itself, or the other metric
+    adjusted by the offset — `+ 0.5` (abs) or `+ 10%` (pct). None if unknown.
+    """
     if not compare:
         return float(threshold)
     other = snapshot.get(compare)
-    return None if other is None else float(other) + float(threshold)
+    if other is None:
+        return None
+    if unit == 'pct':
+        return float(other) * (1 + float(threshold) / 100)
+    return float(other) + float(threshold)
 
 
-def evaluate_condition(metric, op, threshold, snapshot, compare=''):
+def evaluate_condition(metric, op, threshold, snapshot, compare='', unit='abs'):
     """True/False, or None when either side is unknown for this symbol."""
     value = snapshot.get(metric)
-    target = condition_target(threshold, compare, snapshot)
+    target = condition_target(threshold, compare, snapshot, unit)
     if value is None or target is None or op not in OPERATORS:
         return None
     return OPERATORS[op][0](float(value), target)
@@ -72,8 +82,8 @@ def evaluate_rule(match, conditions, snapshot):
         return False
     results = []
     for c in conditions:
-        metric, op, threshold, compare = _unpack(c)
-        results.append(evaluate_condition(metric, op, threshold, snapshot, compare))
+        metric, op, threshold, compare, unit = _unpack(c)
+        results.append(evaluate_condition(metric, op, threshold, snapshot, compare, unit))
     if match == 'ANY':
         if True in results:
             return True
@@ -93,26 +103,37 @@ def rule_symbols(scope, symbol, wishlist, owned):
     return set(wishlist) | set(owned)
 
 
-def describe_target(threshold, compare, snapshot=None):
-    """"33", or "My best buy yield + 0.5" (with its value when a snapshot is given)."""
+def offset_suffix(compare, unit):
+    """What an offset is measured in: "%" (relative), "pts" (percentage points) or "" (price)."""
+    if unit == 'pct':
+        return '%'
+    return ' pts' if METRIC_UNITS.get(compare) == '%' else ''
+
+
+def describe_target(threshold, compare, unit='abs', snapshot=None):
+    """
+    "33", "5-year average yield + 10%", "My best buy yield + 0.5 pts", "52-week low + 2"
+    — with the compared metric's value in brackets when a snapshot is given.
+    """
     if not compare:
         return f"{float(threshold):g}"
     text = METRIC_LABELS.get(compare, compare)
     if snapshot is not None:
-        text += f" {format_value(compare, snapshot.get(compare))}"
+        text += f" ({format_value(compare, snapshot.get(compare))})"
     if float(threshold):
-        text += f" {'+' if threshold > 0 else '−'} {abs(float(threshold)):g}"
+        sign = '+' if threshold > 0 else '−'
+        text += f" {sign} {abs(float(threshold)):g}{offset_suffix(compare, unit)}"
     return text
 
 
 def describe_conditions(conditions, snapshot):
     parts = []
     for c in conditions:
-        metric, op, threshold, compare = _unpack(c)
+        metric, op, threshold, compare, unit = _unpack(c)
         label = METRIC_LABELS.get(metric, metric)
         parts.append(
             f"{label} {format_value(metric, snapshot.get(metric))} "
-            f"(rule: {OPERATORS.get(op, (None, op))[1]} {describe_target(threshold, compare, snapshot)})"
+            f"(rule: {OPERATORS.get(op, (None, op))[1]} {describe_target(threshold, compare, unit, snapshot)})"
         )
     return '; '.join(parts)
 
@@ -139,9 +160,9 @@ def preview_rule(user, scope, symbol, match, conditions):
                     'value': format_value(metric, snap.get(metric)) + (
                         f" vs {format_value(compare, snap.get(compare))}" if compare else ''
                     ),
-                    'passes': evaluate_condition(metric, op, threshold, snap, compare),
+                    'passes': evaluate_condition(metric, op, threshold, snap, compare, unit),
                 }
-                for metric, op, threshold, compare in conditions
+                for metric, op, threshold, compare, unit in conditions
             ],
             'missing_reason': snap['missing_reason'],
         })
@@ -308,7 +329,9 @@ class AlertEngine:
         events, unevaluated = [], {}
 
         for rule in rules:
-            conditions = [(c.metric, c.operator, c.value, c.compare_metric) for c in rule.conditions.all()]
+            conditions = [
+                (c.metric, c.operator, c.value, c.compare_metric, c.offset_unit) for c in rule.conditions.all()
+            ]
             for symbol in sorted(rule_symbols(rule.scope, rule.symbol, wishlist, owned)):
                 snap = snapshots[symbol]
                 result = evaluate_rule(rule.match, conditions, snap)
@@ -321,10 +344,11 @@ class AlertEngine:
                     headline = f"{rule.name}: {describe_conditions(conditions, snap)}"
                     events.append(self._event(user, 'RULE', symbol, self._message(symbol, snap, headline), snap, rule=rule))
 
-        events.extend(self._warnings(user, settings, owned, snapshots))
+        events.extend(self._dividend_events(user, settings, owned, snapshots))
         return events, unevaluated
 
-    def _warnings(self, user, settings, owned, snapshots):
+    def _dividend_events(self, user, settings, owned, snapshots):
+        """Dividend cut / freeze / ex-dividend for owned stocks, each reported once per occurrence."""
         from research.models import Dividend, Stock
         from research.services import infer_dividend_frequency
 
@@ -335,18 +359,6 @@ class AlertEngine:
         for symbol in sorted(owned):
             snap = snapshots[symbol]
             stock = stocks.get(symbol)
-
-            if settings.warn_payout:
-                for kind, metric, label in (
-                    ('PAYOUT_HIGH', 'payout_ratio', 'Payout ratio'),
-                    ('FCF_PAYOUT_HIGH', 'fcf_payout_ratio', 'FCF payout ratio'),
-                ):
-                    value = snap.get(metric)
-                    if value is None:
-                        continue
-                    if self._transition(user, f"warn:{metric}", symbol, value > 100, WARNING_COOLDOWN_DAYS):
-                        headline = f"⚠ {label} is {value:.1f}% — the dividend isn't covered"
-                        events.append(self._event(user, kind, symbol, self._message(symbol, snap, headline), snap))
 
             if stock is None:
                 continue

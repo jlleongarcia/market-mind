@@ -62,10 +62,19 @@ class AlertRule(models.Model):
 
 class AlertCondition(models.Model):
     """
-    One comparison: `metric operator value`, or `metric operator compare_metric + value`
-    when compare_metric is set (value is then an offset in that metric's unit, usually 0).
+    One comparison, always shaped `metric operator target`:
+
+    - compare_metric empty: the target is `value`            (P/E < 20)
+    - compare_metric set:   the target is that metric adjusted by `value`,
+      either in its own unit (offset_unit "abs": yield > best buy yield + 0.5 pts)
+      or relative to it  (offset_unit "pct": yield > 5y average yield + 10%).
+
     Metric keys are defined in alerts.metrics.METRICS.
     """
+    OFFSET_UNIT_CHOICES = [
+        ('abs', 'in the metric\'s own unit'),
+        ('pct', '% of the compared metric'),
+    ]
     OPERATOR_CHOICES = [
         ('lt', '<'),
         ('lte', '≤'),
@@ -78,6 +87,7 @@ class AlertCondition(models.Model):
     operator = models.CharField(max_length=3, choices=OPERATOR_CHOICES)
     value = models.DecimalField(max_digits=14, decimal_places=4)
     compare_metric = models.CharField(max_length=30, blank=True, default='')
+    offset_unit = models.CharField(max_length=3, choices=OFFSET_UNIT_CHOICES, default='abs')
 
     class Meta:
         ordering = ['id']
@@ -91,9 +101,9 @@ class AlertCondition(models.Model):
 
     @property
     def target_display(self):
-        """Right-hand side as shown to the user: "33", "My best buy yield" or "52-week low + 2"."""
+        """Right-hand side as shown to the user: "33", "My best buy yield" or "52-week low + 5%"."""
         from .services import describe_target
-        return describe_target(self.value, self.compare_metric)
+        return describe_target(self.value, self.compare_metric, self.offset_unit)
 
 
 class AlertState(models.Model):
@@ -101,8 +111,9 @@ class AlertState(models.Model):
     Whether a trigger currently holds for a symbol — lets alerts fire only on
     the false → true transition instead of every day the condition stays true.
 
-    `key` is "rule:<id>" for user rules (rule FK also set, so deleting the rule
-    cascades) or "warn:<kind>" for built-in threshold warnings (rule null).
+    `key` is "rule:<id>" (rule FK also set, so deleting the rule cascades).
+    Dividend events (cut, freeze, ex-dividend) don't need state: each
+    occurrence is reported once, tracked by AlertEvent.event_key.
     """
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='alert_states')
     rule = models.ForeignKey(AlertRule, on_delete=models.CASCADE, null=True, blank=True, related_name='states')
@@ -122,6 +133,7 @@ class AlertEvent(models.Model):
         ('RULE', 'Rule matched'),
         ('DIVIDEND_CUT', 'Dividend cut'),
         ('DIVIDEND_FREEZE', 'Dividend freeze'),
+        # Former built-in warnings, now ordinary rules — kept so old history still reads well
         ('PAYOUT_HIGH', 'Payout ratio above 100%'),
         ('FCF_PAYOUT_HIGH', 'FCF payout above 100%'),
         ('EX_DIVIDEND', 'Ex-dividend date approaching'),
@@ -152,7 +164,11 @@ class AlertEvent(models.Model):
 
 
 class NotificationSettings(models.Model):
-    """Per-user delivery channels and built-in warning toggles."""
+    """
+    Per-user delivery channels, plus the dividend event toggles (cut, freeze,
+    ex-dividend). The toggles are edited on the Alert Rules page — they live
+    here only because it's the one per-user settings row.
+    """
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='notification_settings')
 
     email_enabled = models.BooleanField(default=True)
@@ -162,7 +178,6 @@ class NotificationSettings(models.Model):
 
     warn_dividend_cut = models.BooleanField(default=True)
     warn_dividend_freeze = models.BooleanField(default=True)
-    warn_payout = models.BooleanField(default=True, help_text="Payout or FCF payout above 100%")
     warn_ex_dividend = models.BooleanField(default=False)
     ex_dividend_days = models.PositiveSmallIntegerField(default=7)
 

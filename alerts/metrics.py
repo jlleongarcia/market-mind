@@ -10,30 +10,38 @@ from datetime import timedelta
 from django.db.models import Max
 from django.utils import timezone
 
-# (key, label, unit) — unit is only used for display
-METRICS = [
-    ('yield_vs_5y_avg', 'Yield vs its 5y average', '%'),
-    ('week52_percentile', '52-week range percentile', ''),
-    ('yield', 'Dividend yield', '%'),
-    ('avg_yield_5y', '5y average yield', '%'),
-    ('best_buy_yield', 'My best buy yield', '%'),
-    ('price', 'Price', ''),
-    ('week52_low', '52-week low', ''),
-    ('week52_high', '52-week high', ''),
-    ('avg_cost', 'My average cost', ''),
-    ('price_vs_avg_cost', 'Price vs my average cost', '%'),
-    ('pe', 'P/E (trailing)', ''),
-    ('payout_ratio', 'Payout ratio', '%'),
-    ('fcf_payout_ratio', 'FCF payout ratio', '%'),
-    ('chowder', 'Chowder number', ''),
-    ('dividend_growth_5y', '5y dividend growth (CAGR)', '%'),
+# Grouped as the rule editor shows them. (key, label, unit) — unit is display only.
+# Every condition has the same shape: `metric operator target`, where the
+# target is a number or another metric of the same group (± an offset), so
+# there are no "X vs Y" metrics here: "yield 10% above its 5y average" is
+# `yield > avg_yield_5y + 10%`.
+METRIC_CATEGORIES = [
+    ('Price & valuation', [
+        ('price', 'Price', ''),
+        ('week52_low', '52-week low', ''),
+        ('week52_high', '52-week high', ''),
+        ('week52_percentile', 'Position in 52-week range (0 = low, 100 = high)', ''),
+        ('avg_cost', 'My average cost', ''),
+        ('pe', 'P/E ratio', ''),
+    ]),
+    ('Dividend yield', [
+        ('yield', 'Dividend yield', '%'),
+        ('avg_yield_5y', '5-year average yield', '%'),
+        ('best_buy_yield', 'My best buy yield', '%'),
+    ]),
+    ('Dividend safety & growth', [
+        ('payout_ratio', 'Payout ratio', '%'),
+        ('fcf_payout_ratio', 'FCF payout ratio', '%'),
+        ('dividend_growth_5y', '5-year dividend growth (per year)', '%'),
+        ('chowder', 'Chowder number', ''),
+    ]),
 ]
+METRICS = [metric for _, metrics in METRIC_CATEGORIES for metric in metrics]
 METRIC_LABELS = {key: label for key, label, _ in METRICS}
 METRIC_UNITS = {key: unit for key, _, unit in METRICS}
 
-# A condition can compare a metric to another metric instead of a number
-# ("yield > my best buy yield + 0.5"), but only within the same group, so it
-# never compares a yield with a price. Metrics not listed only take numbers.
+# Which metrics can be a condition's target, so a yield is never compared
+# with a price. Metrics not listed can only be compared with a number.
 COMPARE_GROUPS = {
     'yield': 'yield', 'avg_yield_5y': 'yield', 'best_buy_yield': 'yield',
     'price': 'price', 'week52_low': 'price', 'week52_high': 'price', 'avg_cost': 'price',
@@ -44,6 +52,7 @@ COMPARE_GROUPS = {
 def can_compare(metric, other):
     group = COMPARE_GROUPS.get(metric)
     return group is not None and metric != other and COMPARE_GROUPS.get(other) == group
+
 
 # Daily data older than this is treated as missing rather than silently
 # evaluated — covers weekends plus a market holiday.
@@ -129,7 +138,7 @@ def build_snapshots(user, symbols):
             'yield': _f(fm.current_yield),
             'current_yield': _f(fm.current_yield),
             'avg_yield_5y': _f(fm.avg_yield_5y),
-            'yield_vs_5y_avg': fm.yield_vs_5y_avg,
+            'yield_vs_5y_avg': fm.yield_vs_5y_avg,   # wishlist display only, not a rule metric
             'pe': _f(fm.trailing_pe),
             'payout_ratio': _f(fm.payout_ratio),
             'fcf_payout_ratio': _f(fm.fcf_payout_ratio),
@@ -143,8 +152,6 @@ def build_snapshots(user, symbols):
             snap['week52_low'] = _f(fm.week52_low)
             snap['week52_high'] = _f(fm.week52_high)
             snap['week52_percentile'] = fm.week52_percentile
-            if avg_cost and fm.current_price:
-                snap['price_vs_avg_cost'] = round((float(fm.current_price) / avg_cost - 1) * 100, 1)
         else:
             snap['missing_reason'] = 'price stale' if fm.price_date else 'no price history yet'
 
@@ -154,7 +161,6 @@ def build_snapshots(user, symbols):
 def format_value(metric, value):
     if value is None:
         return '—'
-    unit = METRIC_UNITS.get(metric, '')
-    if metric in ('yield_vs_5y_avg', 'price_vs_avg_cost'):
-        return f"{value:+.1f}%"
-    return f"{value:.2f}{unit}"
+    if metric == 'week52_percentile':
+        return f"{value:.0f}"
+    return f"{value:.2f}{METRIC_UNITS.get(metric, '')}"

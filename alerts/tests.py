@@ -5,7 +5,9 @@ import numpy as np
 import pandas as pd
 from django.contrib.auth.models import User
 from django.core import mail
-from django.test import TestCase, override_settings
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -17,7 +19,7 @@ from .metrics import build_snapshots
 from .models import AlertCondition, AlertEvent, AlertRule, AlertState, NotificationSettings, WishlistItem
 from .notifications import _chunks, send_digest
 from .services import (
-    AlertEngine, detect_cut, detect_freeze, evaluate_rule, regular_dividend_series,
+    AlertEngine, describe_target, detect_cut, detect_freeze, evaluate_rule, regular_dividend_series,
 )
 
 
@@ -58,6 +60,26 @@ class EvaluateRuleTests(TestCase):
         # Unknown right-hand side is missing data, not a non-match
         self.assertIsNone(evaluate_rule('ALL', [('yield', 'gt', 0, 'avg_yield_5y')], snap))
 
+    def test_relative_offset(self):
+        snap = {'yield': 3.3, 'avg_yield_5y': 3.0, 'price': 45.0, 'avg_cost': 50.0}
+        # yield > 5y average + 9% → 3.3 > 3.27; + 11% → 3.3 > 3.33
+        self.assertTrue(evaluate_rule('ALL', [('yield', 'gt', 9, 'avg_yield_5y', 'pct')], snap))
+        self.assertFalse(evaluate_rule('ALL', [('yield', 'gt', 11, 'avg_yield_5y', 'pct')], snap))
+        # price ≤ my average cost − 10% → 45 ≤ 45
+        self.assertTrue(evaluate_rule('ALL', [('price', 'lte', -10, 'avg_cost', 'pct')], snap))
+        self.assertFalse(evaluate_rule('ALL', [('price', 'lte', -11, 'avg_cost', 'pct')], snap))
+
+    def test_describe_target(self):
+        self.assertEqual(describe_target(Decimal('33'), ''), '33')
+        self.assertEqual(describe_target(Decimal('0'), 'avg_yield_5y', 'pct'), '5-year average yield')
+        self.assertEqual(describe_target(Decimal('10'), 'avg_yield_5y', 'pct'), '5-year average yield + 10%')
+        self.assertEqual(describe_target(Decimal('0.5'), 'best_buy_yield', 'abs'), 'My best buy yield + 0.5 pts')
+        self.assertEqual(describe_target(Decimal('-2'), 'week52_low', 'abs'), '52-week low − 2')
+        self.assertEqual(
+            describe_target(Decimal('10'), 'avg_yield_5y', 'pct', {'avg_yield_5y': 3.0}),
+            '5-year average yield (3.00%) + 10%',
+        )
+
 
 class SnapshotTests(TestCase):
     def setUp(self):
@@ -92,7 +114,7 @@ class SnapshotTests(TestCase):
         snap = build_snapshots(self.user, ['KO'])['KO']
         self.assertTrue(snap['owned'])
         self.assertEqual(snap['best_buy_yield'], 4.5)
-        self.assertEqual(snap['price_vs_avg_cost'], -9.1)   # 50 vs weighted 55
+        self.assertEqual(snap['avg_cost'], 55.0)   # quantity-weighted: (10×40 + 30×60) / 40
 
 
 class DividendSignalTests(TestCase):
@@ -179,14 +201,19 @@ class EngineTests(TestCase):
         self.assertFalse(AlertState.objects.exists())
         self.assertFalse(AlertEvent.objects.exists())
 
-    def test_payout_warning_only_for_owned(self):
+    def test_not_covered_preset_only_for_owned(self):
+        self.client.force_login(self.user)
+        self.client.post(reverse('alerts:rules_view'), {'action': 'preset', 'preset': 'not_covered'})
+        rule = AlertRule.objects.get(user=self.user, scope='PORTFOLIO')
+        self.assertEqual((rule.match, rule.cooldown_days, rule.conditions.count()), ('ANY', 30, 2))
+
         make_metrics('T', payout_ratio=Decimal('120'))
         WishlistItem.objects.create(user=self.user, symbol='T')
-        self.assertFalse([e for e in self._run() if e.kind == 'PAYOUT_HIGH'])
+        self.assertFalse([e for e in self._run() if e.rule_id == rule.id])
         p = Portfolio.objects.create(user=self.user, name='Main')
         Position.objects.create(portfolio=p, symbol='T', quantity=1, average_cost=20)
-        self.assertEqual([e.kind for e in self._run() if e.symbol == 'T'], ['PAYOUT_HIGH'])
-        self.assertEqual([e for e in self._run() if e.symbol == 'T'], [])
+        self.assertEqual([e.symbol for e in self._run() if e.rule_id == rule.id], ['T'])
+        self.assertEqual([e for e in self._run() if e.rule_id == rule.id], [])
 
     def test_freeze_reported_once(self):
         stock = Stock.objects.get(symbol='KO')
@@ -272,7 +299,8 @@ class ViewTests(TestCase):
     def test_create_rule_and_preview(self):
         data = {
             'name': 'Mine', 'scope': 'BOTH', 'match': 'ALL', 'cooldown_days': '7', 'is_active': 'on',
-            'metric': ['yield_vs_5y_avg', 'week52_percentile'], 'operator': ['gt', 'lte'], 'value': ['0', '33.5'],
+            'metric': ['yield', 'week52_percentile'], 'operator': ['gt', 'lte'], 'value': ['5', '33.5'],
+            'compare': ['avg_yield_5y', ''], 'offset_unit': ['pct', 'abs'],
         }
         resp = self.client.post(reverse('alerts:rule_preview_api'), data)
         self.assertEqual(resp.json()['rows'][0]['result'], True)
@@ -295,15 +323,29 @@ class ViewTests(TestCase):
         self.client.post(reverse('alerts:rule_create_view'), data)
         conds = list(AlertRule.objects.get(user=self.user).conditions.all())
         self.assertEqual([(c.compare_metric, c.value) for c in conds], [('avg_yield_5y', 0), ('week52_low', 15)])
-        self.assertEqual([c.target_display for c in conds], ['5y average yield', '52-week low + 15'])
+        self.assertEqual([c.target_display for c in conds], ['5-year average yield', '52-week low + 15'])
         page = self.client.get(reverse('alerts:rule_edit_view', args=[conds[0].rule_id])).content.decode()
         self.assertIn('<option value="avg_yield_5y" data-group="yield" selected>', page)
-        self.assertIn('5y average yield', self.client.get(reverse('alerts:rules_view')).content.decode())
+        self.assertIn('5-year average yield', self.client.get(reverse('alerts:rules_view')).content.decode())
 
         bad = dict(data, metric=['yield'], operator=['gt'], compare=['price'], value=[''])
         resp = self.client.post(reverse('alerts:rule_preview_api'), bad)
         self.assertEqual(resp.status_code, 400)
         self.assertIn("can't be compared", resp.json()['errors'][0])
+
+    def test_dividend_event_toggles_live_on_rules_page(self):
+        self.client.post(reverse('alerts:rules_view'), {
+            'action': 'dividend_events', 'warn_dividend_cut': 'on', 'warn_ex_dividend': 'on', 'ex_dividend_days': '10',
+        })
+        prefs = NotificationSettings.objects.get(user=self.user)
+        self.assertEqual(
+            (prefs.warn_dividend_cut, prefs.warn_dividend_freeze, prefs.warn_ex_dividend, prefs.ex_dividend_days),
+            (True, False, True, 10),
+        )
+        # Saving the channels on Notification settings leaves them alone
+        self.client.post(reverse('alerts:notification_settings_view'), {'action': 'save', 'email_enabled': 'on'})
+        prefs.refresh_from_db()
+        self.assertEqual((prefs.warn_dividend_cut, prefs.warn_ex_dividend), (True, True))
 
     def test_preset_and_isolation(self):
         self.client.post(reverse('alerts:rules_view'), {'action': 'preset', 'preset': 'yield_and_low_third'})
@@ -315,3 +357,41 @@ class ViewTests(TestCase):
         self.client.post(reverse('alerts:rules_view'), {'action': 'delete', 'rule_id': rule.pk})
         self.assertTrue(AlertRule.objects.filter(pk=rule.pk).exists())
         self.assertFalse(other.alert_rules.exists())
+
+
+class UniformConditionsMigrationTests(TransactionTestCase):
+    """0003 rewrites the old "X vs Y (%)" metrics and turns the payout warning into a rule."""
+    before = [('alerts', '0002_alertcondition_compare_metric')]
+    after = [('alerts', '0003_uniform_conditions')]
+
+    def test_migration(self):
+        executor = MigrationExecutor(connection)
+        executor.migrate(self.before)
+        apps = executor.loader.project_state(self.before).apps
+        User_ = apps.get_model('auth', 'User')
+        Rule = apps.get_model('alerts', 'AlertRule')
+        Cond = apps.get_model('alerts', 'AlertCondition')
+        Prefs = apps.get_model('alerts', 'NotificationSettings')
+
+        a = User_.objects.create(username='a')   # relative metrics, own payout rule
+        b = User_.objects.create(username='b')   # no settings row → had the warning on by default
+        c = User_.objects.create(username='c')   # turned the warning off
+        rule = Rule.objects.create(user=a, name='Buy')
+        Cond.objects.create(rule=rule, metric='yield_vs_5y_avg', operator='gt', value=10)
+        Cond.objects.create(rule=rule, metric='price_vs_avg_cost', operator='lte', value=-5)
+        Cond.objects.create(rule=Rule.objects.create(user=a, name='FCF'), metric='payout_ratio', operator='gte', value=100)
+        Prefs.objects.create(user=c, warn_payout=False)
+
+        executor = MigrationExecutor(connection)
+        executor.migrate(self.after)
+        apps = executor.loader.project_state(self.after).apps
+        Cond = apps.get_model('alerts', 'AlertCondition')
+        Rule = apps.get_model('alerts', 'AlertRule')
+
+        self.assertEqual(
+            sorted(Cond.objects.filter(rule__name='Buy').values_list('metric', 'compare_metric', 'offset_unit', 'value')),
+            [('price', 'avg_cost', 'pct', Decimal('-5')), ('yield', 'avg_yield_5y', 'pct', Decimal('10'))],
+        )
+        created = Rule.objects.filter(name__startswith='Dividend not covered')
+        self.assertEqual(list(created.values_list('user__username', flat=True)), ['b'])
+        self.assertEqual(created[0].conditions.count(), 2)

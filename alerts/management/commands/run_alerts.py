@@ -1,5 +1,5 @@
 """
-Evaluate every user's alert rules and built-in warnings, then send each user
+Evaluate every user's alert rules and dividend event alerts, then send each user
 one digest (email and/or Telegram). Runs daily via cron after the financial
 metrics refresh — see scripts/run_alerts.sh.
 """

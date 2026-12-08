@@ -26,18 +26,21 @@ saving state or sending anything.
 
 ## Metrics available to rules
 
-| Metric | Meaning |
-|---|---|
-| Yield vs its 5y average (%) | `(current_yield / avg_yield_5y − 1) × 100`. `> 0` = any amount above average; `> 10` = at least 10% above |
-| 52-week range percentile | `0` = at the 52-week low, `100` = at the high. `≤ 33` = low third of the range |
-| Dividend yield (%) | `dividend_rate / price` |
-| 5y average yield (%) | Daily forward yield averaged over 5 years (see below) |
-| My best buy yield (%) | Highest `buy_yield` across your BUY transactions; owned stocks only |
-| Price | Last close, stock's own currency |
-| 52-week low / high | From daily lows/highs over the last 365 days |
-| My average cost | Quantity-weighted across all your portfolios; owned stocks only |
-| Price vs my average cost (%) | Quantity-weighted across all your portfolios; owned stocks only |
-| P/E (trailing), Payout ratio, FCF payout ratio, Chowder number, 5y dividend growth | Straight from `FinancialMetrics` |
+Grouped as the rule editor shows them:
+
+| Group | Metric | Meaning |
+|---|---|---|
+| Price & valuation | Price | Last close, in the stock's own currency |
+| | 52-week low / high | From daily lows/highs over the last 365 days |
+| | Position in 52-week range | `0` = at the 52-week low, `100` = at the high. `≤ 33` = low third of the range |
+| | My average cost | Quantity-weighted across all your portfolios; owned stocks only |
+| | P/E ratio | Trailing P/E |
+| Dividend yield | Dividend yield (%) | Forward yield at the last close (see below) |
+| | 5-year average yield (%) | Daily forward yield averaged over 5 years |
+| | My best buy yield (%) | Highest `buy_yield` across your BUY transactions; owned stocks only |
+| Dividend safety & growth | Payout ratio, FCF payout ratio (%) | From `FinancialMetrics` |
+| | 5-year dividend growth (%) | Annualised (CAGR) |
+| | Chowder number | Yield + 5-year dividend growth |
 
 Yields use a **forward basis**, the same as Buy Yield: the latest regular
 dividend × payments per year ÷ price. That makes them read about 1.5–3.5%
@@ -53,19 +56,28 @@ portfolio, both, or one symbol) and a **cooldown**.
 
 ### Conditions
 
-A condition compares a metric with either:
+Every condition has the same shape, **metric · operator · target**, where the
+target is either:
 
-- **a number**: `Dividend yield > 4`
-- **another metric, plus an optional offset** in that metric's unit:
-  `Dividend yield > My best buy yield + 0.5`, `Price ≤ 52-week low + 2`,
-  `FCF payout ratio < Payout ratio`
+- **a number**: `P/E ratio < 20`, `Position in 52-week range ≤ 33`
+- **another metric, optionally shifted by an offset**, either relative (`%`)
+  or in the metric's own unit (`pts` for yields and payouts, `amount` for prices):
 
-Only like-for-like metrics can be compared, so a yield is never compared with
-a price:
+| Condition | Meaning |
+|---|---|
+| `Dividend yield > 5-year average yield` | Yield above its average by any amount |
+| `Dividend yield > 5-year average yield + 10%` | At least 10% above its average (3.0% → above 3.3%) |
+| `Dividend yield ≥ My best buy yield + 0.5 pts` | At least half a point above your best buy |
+| `Price ≤ My average cost − 10%` | At least 10% below what you paid |
+| `FCF payout ratio < Payout ratio` | |
+
+There are no "X vs Y" metrics: a comparison is always written as one metric
+against another. Only like-for-like metrics can be compared, so a yield is
+never compared with a price:
 
 | Group | Metrics |
 |---|---|
-| Yields | Dividend yield, 5y average yield, My best buy yield |
+| Yields | Dividend yield, 5-year average yield, My best buy yield |
 | Prices | Price, 52-week low, 52-week high, My average cost |
 | Payout | Payout ratio, FCF payout ratio |
 
@@ -73,9 +85,11 @@ If either side is unknown (e.g. "My best buy yield" for a stock you don't own),
 the condition counts as missing data, not as a non-match.
 
 Users can't invent metrics: adding a new one is a small code change
-(`METRICS`, and `COMPARE_GROUPS` if it should be comparable, in
+(`METRIC_CATEGORIES`, and `COMPARE_GROUPS` if it should be comparable, in
 `alerts/metrics.py`, plus filling it in `build_snapshots`). Creating rules
 never needs a migration.
+
+### How rules fire
 
 - **Fires on the transition only.** `AlertState` remembers whether a rule
   currently holds for each symbol; it fires when that flips false → true, not
@@ -91,18 +105,26 @@ never needs a migration.
 For owned stocks, every alert adds your current yield vs your best buy yield
 (across all portfolios). Wishlist notes are quoted back in the alert.
 
-## Built-in warnings (owned stocks)
+## Dividend events (owned stocks)
 
-Toggle these in **Account → Notification settings**:
+These watch dividend announcements rather than daily numbers, so they're
+on/off switches instead of conditions. Turn them on or off at the bottom of
+the **Alert Rules** page:
 
-| Warning | Fires when | Reported |
+| Event | Fires when | Reported |
 |---|---|---|
 | Dividend cut | Latest regular payment (split-adjusted, includes already-declared future ones) is >1% below the previous, within the last 120 days | Once per cut |
 | Dividend freeze | The last *frequency + 1* regular payments are equal (5× quarterly, 13× monthly, 3× semi-annual, 2× annual) — no raise in over a year | Once per streak |
-| Payout / FCF payout > 100% | The dividend isn't covered | On the transition, 30-day cooldown |
 | Ex-dividend soon (off by default) | An ex-date falls within N days | Once per ex-date |
 
 Cut and freeze are skipped for ETFs, whose distributions vary by design.
+
+"Payout above 100%" used to be a built-in warning; it's now an ordinary rule,
+available as the **Dividend not covered** preset (portfolio scope,
+`Payout ratio > 100` ANY `FCF payout ratio > 100`, 30-day cooldown).
+
+**Notification settings** (Account → Notification settings) only holds the
+delivery channels below.
 
 ## Delivery
 
