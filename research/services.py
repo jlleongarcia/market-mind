@@ -120,7 +120,8 @@ class StockDataFetcher:
                         'sector': sector,
                         'industry': info.get('industry'),
                         'exchange': exchange,
-                        'currency': info.get('currency', 'USD'),
+                        # Blank when yfinance doesn't say — never guess USD
+                        'currency': info.get('currency') or '',
                         'country': info.get('country'),
                         'is_etf': info.get('quoteType') == 'ETF',
                         'entity_type': infer_entity_type(name, sector),
@@ -139,7 +140,7 @@ class StockDataFetcher:
                     'sector': None,
                     'industry': None,
                     'exchange': None,
-                    'currency': 'USD',
+                    'currency': '',
                     'country': None,
                 }
             
@@ -255,6 +256,7 @@ class StockDataFetcher:
         # declaration_date/declaration_date_checked: auto-populate once, then trust
         # the user if they've since corrected it).
         entity_type = info.pop('entity_type', None)
+        detected_currency = info.pop('currency', '')
 
         stock, created = Stock.objects.update_or_create(
             symbol=info['symbol'],
@@ -263,12 +265,36 @@ class StockDataFetcher:
         if created and entity_type:
             stock.entity_type = entity_type
             stock.save(update_fields=['entity_type'])
+        self._apply_detected_currency(stock, detected_currency, created)
 
         action = "Created" if created else "Updated"
         logger.info(f"{action} stock: {stock.symbol} - {stock.name}")
         
         return stock
-    
+
+    @staticmethod
+    def _apply_detected_currency(stock, detected, created):
+        """
+        Reconcile yfinance's reported currency with the stored one. The currency
+        drives every FX conversion, so a refresh never changes it silently:
+        a known value is never replaced by a blank or a disagreeing value
+        (the disagreement is parked in currency_detected for the user to review).
+        """
+        if created or stock.currency_source == 'unknown':
+            if detected:
+                stock.currency, stock.currency_source, stock.currency_detected = detected, 'auto', ''
+            else:
+                stock.currency, stock.currency_source = '', 'unknown'
+        elif not detected or detected == stock.currency:
+            stock.currency_detected = ''
+        else:
+            logger.warning(
+                "yfinance reports %s for %s but %s is stored (%s) — flagged for review",
+                detected, stock.symbol, stock.currency, stock.currency_source,
+            )
+            stock.currency_detected = detected
+        stock.save(update_fields=['currency', 'currency_source', 'currency_detected'])
+
     @transaction.atomic
     def save_historical_prices(
         self, 

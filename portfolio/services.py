@@ -494,18 +494,28 @@ class PortfolioCalculationService:
             position_data = PortfolioCalculationService.get_position_detail(position, price_range_map, price_data_map)
             summary['positions'].append(position_data)
 
+        # Positions are in their stock's own currency — convert to the portfolio's
+        # native currency before summing, or EUR and USD amounts get added 1:1
+        native = portfolio.native_currency
+        fx_missing, currency_unknown = PortfolioCalculationService.convert_positions_to_native(
+            summary['positions'], native
+        )
+        summary['currency']         = native
+        summary['fx_missing']       = fx_missing
+        summary['currency_unknown'] = currency_unknown
+
         # Recompute all summary totals from fresh position data (no stale current_price)
-        total_invested = sum(p['total_invested'] for p in summary['positions'])
-        current_value  = sum(p['current_value']  for p in summary['positions'])
+        total_invested = sum(p['total_invested_native'] for p in summary['positions'])
+        current_value  = sum(p['current_value_native']  for p in summary['positions'])
         gain_loss      = current_value - total_invested
         gain_loss_pct  = (gain_loss / total_invested * 100) if total_invested > 0 else 0
-        annual_div     = sum(p['annual_dividend_income'] or 0 for p in summary['positions'])
+        annual_div     = sum(p['annual_dividend_income_native'] for p in summary['positions'])
         div_count      = sum(1 for p in summary['positions'] if p.get('pays_dividend'))
 
         for p in summary['positions']:
-            if p.get('yield_on_cost') and p['total_invested'] > 0:
-                weighted_yoc_cost += p['total_invested']
-                weighted_yoc_sum  += p['total_invested'] * p['yield_on_cost']
+            if p.get('yield_on_cost') and p['total_invested_native'] > 0:
+                weighted_yoc_cost += p['total_invested_native']
+                weighted_yoc_sum  += p['total_invested_native'] * p['yield_on_cost']
 
         summary['summary']['total_invested']           = round(total_invested, 2)
         summary['summary']['current_value']            = round(current_value, 2)
@@ -523,7 +533,50 @@ class PortfolioCalculationService:
         summary['price_as_of'] = min(stale_dates) if stale_dates else None
 
         return summary
-    
+
+    @staticmethod
+    def native_rates(currencies, native):
+        """
+        Today's FX rates for converting each currency into `native`.
+
+        Returns (rates, missing): rates maps currency → Decimal rate. A currency
+        with no available rate maps to 1 and is listed in `missing`, so callers
+        can warn instead of silently showing a wrong total.
+        """
+        rates, missing = {}, []
+        for cur in set(currencies):
+            rate, _ = FXRateService.get_rate(cur, native, date.today())
+            if rate is None:
+                rate = Decimal('1')
+                missing.append(cur)
+            rates[cur] = rate
+        return rates, sorted(missing)
+
+    @staticmethod
+    def convert_positions_to_native(positions, native):
+        """
+        Add *_native amounts (value, invested, annual dividends) to each position
+        dict at today's FX rate.
+
+        Returns (fx_missing, currency_unknown): currencies with no FX rate
+        (counted 1:1), and symbols whose currency is unknown — those are left
+        out of the totals (native amounts 0) rather than added at a guessed rate.
+        """
+        rates, missing = PortfolioCalculationService.native_rates(
+            (p['currency'] for p in positions if p['currency']), native
+        )
+        unknown = []
+        for p in positions:
+            if not p['currency']:
+                unknown.append(p['symbol'])
+                rate = 0.0
+            else:
+                rate = float(rates[p['currency']])
+            p['current_value_native']          = p['current_value'] * rate
+            p['total_invested_native']         = p['total_invested'] * rate
+            p['annual_dividend_income_native'] = (p['annual_dividend_income'] or 0) * rate
+        return missing, unknown
+
     @staticmethod
     def get_position_detail(position, price_range_map=None, price_data_map=None):
         """
@@ -539,8 +592,21 @@ class PortfolioCalculationService:
         try:
             stock = Stock.objects.get(symbol=position.symbol)
             company_name = stock.name
+            currency = stock.currency
+            currency_needs_review = stock.currency_needs_review
+            currency_detected = stock.currency_detected
         except Stock.DoesNotExist:
             company_name = position.symbol
+            currency = ''
+            currency_needs_review = True
+            currency_detected = ''
+        if not currency:
+            # Unknown stock currency — the currency the user entered on their
+            # first purchase is the next best source. Still blank → shown as '?'
+            first_buy = position.portfolio.transactions.filter(
+                symbol=position.symbol, transaction_type='BUY',
+            ).exclude(transaction_currency='').order_by('transaction_date').first()
+            currency = first_buy.transaction_currency if first_buy else ''
 
         pr = (price_range_map or {}).get(position.symbol, {})
 
@@ -569,6 +635,9 @@ class PortfolioCalculationService:
         position_data = {
             'symbol': position.symbol,
             'company_name': company_name,
+            'currency': currency,
+            'currency_needs_review': currency_needs_review,
+            'currency_detected': currency_detected,
             'quantity': qty,
             'average_cost': float(position.average_cost),
             'current_price': display_price,

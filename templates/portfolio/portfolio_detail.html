@@ -1,4 +1,5 @@
 {% extends 'base.html' %}
+{% load currency %}
 
 {% block title %}{{ portfolio.name }} — Market Mind{% endblock %}
 
@@ -34,16 +35,16 @@
 <div class="stats-grid">
     <div class="stat-card">
         <div class="stat-label">Current Value</div>
-        <div class="stat-value">${{ summary.summary.current_value|floatformat:2 }}</div>
+        <div class="stat-value">{{ summary.currency|currency_symbol }}{{ summary.summary.current_value|floatformat:2 }}</div>
     </div>
     <div class="stat-card">
         <div class="stat-label">Total Invested</div>
-        <div class="stat-value">${{ summary.summary.total_invested|floatformat:2 }}</div>
+        <div class="stat-value">{{ summary.currency|currency_symbol }}{{ summary.summary.total_invested|floatformat:2 }}</div>
     </div>
     <div class="stat-card">
         <div class="stat-label">Unrealized P&amp;L</div>
         <div class="stat-value">
-            {% if summary.summary.total_gain_loss >= 0 %}+{% endif %}${{ summary.summary.total_gain_loss|floatformat:2 }}
+            {% if summary.summary.total_gain_loss >= 0 %}+{% endif %}{{ summary.currency|currency_symbol }}{{ summary.summary.total_gain_loss|floatformat:2 }}
         </div>
         <div class="stat-sub">
             {% if summary.summary.total_gain_loss_percentage >= 0 %}+{% endif %}{{ summary.summary.total_gain_loss_percentage|floatformat:2 }}%
@@ -51,7 +52,7 @@
     </div>
     <div class="stat-card">
         <div class="stat-label">Annual Passive Income</div>
-        <div class="stat-value">${{ summary.summary.annual_dividend_income|floatformat:2 }}</div>
+        <div class="stat-value">{{ summary.currency|currency_symbol }}{{ summary.summary.annual_dividend_income|floatformat:2 }}</div>
     </div>
 </div>
 
@@ -98,17 +99,17 @@
             {% for pos in summary.positions %}
             <tr onclick="window.location.href='{% url "portfolio:position_detail_view" portfolio.id pos.symbol %}'">
                 <td>
-                    <span class="font-bold">{{ pos.symbol }}</span>
+                    <span class="font-bold">{{ pos.symbol }}</span>{% if pos.currency_needs_review %} <span title="Currency needs review — open the position to confirm it" style="color:var(--warning);">&#9888;</span>{% endif %}
                 </td>
                 <td class="text-muted text-sm">{{ pos.company_name }}</td>
                 <td class="text-right">{{ pos.quantity|floatformat:4 }}</td>
-                <td class="text-right">${{ pos.total_invested|floatformat:2 }}</td>
-                <td class="text-right">${{ pos.average_cost|floatformat:2 }}</td>
+                <td class="text-right">{{ pos.currency|currency_symbol }}{{ pos.total_invested|floatformat:2 }}</td>
+                <td class="text-right">{{ pos.currency|currency_symbol }}{{ pos.average_cost|floatformat:2 }}</td>
                 <td class="text-right">
-                    ${{ pos.current_price|floatformat:2 }}
+                    {{ pos.currency|currency_symbol }}{{ pos.current_price|floatformat:2 }}
                     {% if not pos.price_is_live %}<span class="text-muted" style="font-size:0.7rem;vertical-align:super;" title="As of {{ pos.price_date }}">*</span>{% endif %}
                 </td>
-                <td class="text-right font-bold">${{ pos.current_value|floatformat:2 }}</td>
+                <td class="text-right font-bold">{{ pos.currency|currency_symbol }}{{ pos.current_value|floatformat:2 }}</td>
                 <td class="text-right">
                     {% if pos.gain_loss >= 0 %}+{% endif %}{{ pos.gain_loss_percentage|floatformat:2 }}%
                 </td>
@@ -116,6 +117,16 @@
             {% endfor %}
             </tbody>
         </table>
+        {% if summary.currency_unknown %}
+        <p class="text-muted" style="font-size:0.78rem;margin-top:6px;padding:0 4px;">
+            * Unknown currency for {{ summary.currency_unknown|join:", " }} &mdash; left out of the totals until you set it on the position page
+        </p>
+        {% endif %}
+        {% if summary.fx_missing %}
+        <p class="text-muted" style="font-size:0.78rem;margin-top:6px;padding:0 4px;">
+            * No FX rate available for {{ summary.fx_missing|join:", " }} &mdash; totals count those positions 1:1 in {{ summary.currency }}
+        </p>
+        {% endif %}
         {% if summary.price_as_of %}
         <p class="text-muted" style="font-size:0.78rem;margin-top:6px;padding:0 4px;">
             * Prices as of {{ summary.price_as_of }} &mdash; market closed
@@ -164,7 +175,7 @@
                     {% if pos.fcf_payout_ratio %}{{ pos.fcf_payout_ratio|floatformat:1 }}%{% else %}<span class="text-muted">—</span>{% endif %}
                 </td>
                 <td class="text-right">
-                    {% if pos.annual_dividend_income %}${{ pos.annual_dividend_income|floatformat:2 }}{% else %}<span class="text-muted">—</span>{% endif %}
+                    {% if pos.annual_dividend_income %}{{ pos.currency|currency_symbol }}{{ pos.annual_dividend_income|floatformat:2 }}{% else %}<span class="text-muted">—</span>{% endif %}
                 </td>
                 <td class="text-right">
                     {% if pos.dividend_growth_1y %}
@@ -186,7 +197,7 @@
         </div>
         </div>
 
-        <!-- FUNDAMENTALS TAB: Symbol · Company · P/E · Fwd P/E · FCF ($B) · Beta · 52W High · 52W Low · vs 52W High · 52W Range% -->
+        <!-- FUNDAMENTALS TAB: Symbol · Company · P/E · Fwd P/E · FCF (B) · Beta · 52W High · 52W Low · vs 52W High · 52W Range% -->
         <div class="tab-panel" id="tab-fundamentals">
         <div class="table-wrap">
         <table class="data-table sortable">
@@ -195,7 +206,7 @@
                 <th>Company</th>
                 <th class="text-right">P/E</th>
                 <th class="text-right">Fwd P/E</th>
-                <th class="text-right">FCF ($B)</th>
+                <th class="text-right">FCF (B)</th>
                 <th class="text-right">Beta</th>
                 <th class="text-right">52W High</th>
                 <th class="text-right">52W Low</th>
@@ -216,16 +227,16 @@
                     {% if pos.forward_pe %}{{ pos.forward_pe|floatformat:1 }}{% else %}<span class="text-muted">—</span>{% endif %}
                 </td>
                 <td class="text-right">
-                    {% if pos.fcf %}${{ pos.fcf|floatformat:2 }}B{% else %}<span class="text-muted">—</span>{% endif %}
+                    {% if pos.fcf %}{{ pos.currency|currency_symbol }}{{ pos.fcf|floatformat:2 }}B{% else %}<span class="text-muted">—</span>{% endif %}
                 </td>
                 <td class="text-right">
                     {% if pos.beta %}{{ pos.beta|floatformat:2 }}{% else %}<span class="text-muted">—</span>{% endif %}
                 </td>
                 <td class="text-right">
-                    {% if pos.high_52w %}<span class="text-muted">${{ pos.high_52w|floatformat:2 }}</span>{% else %}<span class="text-muted">—</span>{% endif %}
+                    {% if pos.high_52w %}<span class="text-muted">{{ pos.currency|currency_symbol }}{{ pos.high_52w|floatformat:2 }}</span>{% else %}<span class="text-muted">—</span>{% endif %}
                 </td>
                 <td class="text-right">
-                    {% if pos.low_52w %}<span class="text-muted">${{ pos.low_52w|floatformat:2 }}</span>{% else %}<span class="text-muted">—</span>{% endif %}
+                    {% if pos.low_52w %}<span class="text-muted">{{ pos.currency|currency_symbol }}{{ pos.low_52w|floatformat:2 }}</span>{% else %}<span class="text-muted">—</span>{% endif %}
                 </td>
                 <td class="text-right">
                     {% if pos.vs_52w_high %}
@@ -500,7 +511,7 @@
     // ── Allocation doughnut ───────────────────────────────────────
     const positions = [
         {% for pos in summary.positions %}
-        { symbol: "{{ pos.symbol }}", value: {{ pos.current_value|floatformat:2 }} }{% if not forloop.last %},{% endif %}
+        { symbol: "{{ pos.symbol }}", value: {{ pos.current_value_native|floatformat:2 }} }{% if not forloop.last %},{% endif %}
         {% endfor %}
     ];
 
@@ -527,7 +538,7 @@
                     callbacks: {
                         label: ctx => {
                             const pct = ((ctx.parsed / total) * 100).toFixed(1);
-                            return ` ${ctx.label}: $${ctx.parsed.toLocaleString('en-US', { minimumFractionDigits: 2 })} (${pct}%)`;
+                            return ` ${ctx.label}: {{ summary.currency|currency_symbol }}${ctx.parsed.toLocaleString('en-US', { minimumFractionDigits: 2 })} (${pct}%)`;
                         }
                     }
                 }

@@ -3,7 +3,7 @@ Portfolio API Views
 Comprehensive views for portfolio management with financial metrics integration
 """
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 from decimal import Decimal
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -13,6 +13,8 @@ from django.shortcuts import get_object_or_404
 from datetime import datetime, date as date_type
 
 from research.services import PriceCacheService
+from research.models import Stock
+from .currency import currency_symbol, format_money
 from .models import Portfolio, Transaction, Position, Dividend
 from .serializers import (
     PortfolioSerializer, PortfolioSummarySerializer, TransactionSerializer,
@@ -334,16 +336,34 @@ def portfolio_list_view(request):
     # Single batch price lookup for every symbol across all portfolios
     all_symbols = list({pos.symbol for p in portfolios for pos in p.positions.all()})
     price_data = PriceCacheService.get_prices(all_symbols) if all_symbols else {}
+    stock_currencies = dict(Stock.objects.filter(symbol__in=all_symbols).values_list('symbol', 'currency'))
 
     for portfolio in portfolios:
         positions = list(portfolio.positions.all())
         portfolio.positions_count = len(positions)
 
-        total_invested = sum(float(pos.total_cost) for pos in positions)
+        # Convert each position from its stock's currency to the portfolio's native
+        # currency. Unknown currency → first BUY's currency → left out of the totals.
+        pos_currency = {}
+        for pos in positions:
+            cur = stock_currencies.get(pos.symbol)
+            if not cur:
+                first_buy = portfolio.transactions.filter(
+                    symbol=pos.symbol, transaction_type='BUY',
+                ).exclude(transaction_currency='').order_by('transaction_date').first()
+                cur = first_buy.transaction_currency if first_buy else ''
+            pos_currency[pos.symbol] = cur
+        rates, portfolio.fx_missing = PortfolioCalculationService.native_rates(
+            [c for c in pos_currency.values() if c], portfolio.native_currency
+        )
+        portfolio.fx_missing += [s for s, c in pos_currency.items() if not c]
+        rate_of = lambda pos: float(rates[pos_currency[pos.symbol]]) if pos_currency[pos.symbol] else 0.0
+
+        total_invested = sum(float(pos.total_cost) * rate_of(pos) for pos in positions)
         current_value = sum(
             (price_data[pos.symbol]['price'] if pos.symbol in price_data
              else (float(pos.current_price) if pos.current_price else float(pos.average_cost)))
-            * float(pos.quantity)
+            * float(pos.quantity) * rate_of(pos)
             for pos in positions
         )
         gain_loss = current_value - total_invested
@@ -368,9 +388,7 @@ def portfolio_detail_view(request, pk):
     ledger = []
 
     def _fmt_cur(cur, amount):
-        if cur and cur != 'USD':
-            return f"{cur} {amount:,.2f}"
-        return f"${amount:,.2f}"
+        return format_money(cur, amount)
 
     def _fmt_qty(qty):
         return f"{int(qty):,}" if qty == int(qty) else f"{qty:,.4f}".rstrip('0').rstrip('.')
@@ -505,16 +523,16 @@ def portfolio_detail_view(request, pk):
             comm_cur = tx.commission_currency or from_cur or 'USD'
             chips = []
             if from_amt:
-                chips.append(f"Paid: {from_cur} {from_amt:,.2f}")
+                chips.append(f"Paid: {_fmt_cur(from_cur, from_amt)}")
             if to_amt and to_cur:
-                chips.append(f"Received: {to_cur} {to_amt:,.2f}")
+                chips.append(f"Received: {_fmt_cur(to_cur, to_amt)}")
             if commission:
-                chips.append(f"Commission ({comm_cur}): {commission:,.2f}")
+                chips.append(f"Commission: {_fmt_cur(comm_cur, commission)}")
             desc = f"Exchange {from_cur} → {to_cur}" if to_cur else f"Exchange {from_cur}"
             if to_amt and to_cur:
-                net_disp, net_cls = f"+{to_cur} {to_amt:,.2f}", 'positive'
+                net_disp, net_cls = '+' + _fmt_cur(to_cur, to_amt), 'positive'
             else:
-                net_disp, net_cls = f"{from_cur} {from_amt:,.2f}", 'neutral'
+                net_disp, net_cls = _fmt_cur(from_cur, from_amt), 'neutral'
             ledger.append({
                 'tx_id': tx.id, 'date': tx_date,
                 'type': 'exc', 'label': 'Exchange',
@@ -544,7 +562,14 @@ def portfolio_detail_view(request, pk):
                 'extra': '||'.join(chips),
             })
 
+    # portfolio.Dividend amounts are in the paying stock's own trading currency
+    dividend_symbols = {d.symbol for d in portfolio.dividends.all()}
+    stock_currencies = dict(
+        Stock.objects.filter(symbol__in=dividend_symbols).values_list('symbol', 'currency')
+    )
+
     for div in portfolio.dividends.all():
+        div_cur = stock_currencies.get(div.symbol) or portfolio.native_currency
         pay_date_known = bool(div.payment_date)
         effective_date = div.payment_date or div.ex_dividend_date
         qty = float(div.quantity) if div.quantity else None
@@ -555,7 +580,7 @@ def portfolio_detail_view(request, pk):
         if qty:
             chips.append(f"Shares: {_fmt_qty(qty)}")
         if div_per_share:
-            chips.append(f"Per Share: {div_per_share:.4f}")
+            chips.append(f"Per Share: {currency_symbol(div_cur)}{div_per_share:.4f}")
         desc = f"Dividend — {div.symbol}"
         if qty:
             desc += f" ({_fmt_qty(qty)} sh)"
@@ -567,7 +592,7 @@ def portfolio_detail_view(request, pk):
             'date_estimated': not pay_date_known,
             'type': 'div', 'label': 'Dividend',
             'description': desc,
-            'net_display': f"+${float(div.amount):,.2f}",
+            'net_display': '+' + _fmt_cur(div_cur, float(div.amount)),
             'net_class': 'positive',
             'extra': '||'.join(chips) if chips else None,
         })
@@ -617,11 +642,6 @@ def portfolio_detail_view(request, pk):
     # Transaction ledger — without this they're silently missing from the
     # cash balance shown above. amount/tax are in the paying stock's own
     # trading currency (no FX conversion happens when they're recorded).
-    from research.models import Stock as _Stock
-    dividend_symbols = {d.symbol for d in portfolio.dividends.all()}
-    stock_currencies = dict(
-        _Stock.objects.filter(symbol__in=dividend_symbols).values_list('symbol', 'currency')
-    )
     for div in portfolio.dividends.all():
         div_cur = stock_currencies.get(div.symbol) or portfolio.native_currency
         cash_by_currency[div_cur] += (float(div.amount) - float(div.tax))
@@ -786,7 +806,8 @@ def _tax_lookup_context(user):
     from .models import TaxWithholdingRule
 
     stock_meta = {
-        s.symbol: {'country': s.country, 'entity_type': s.entity_type}
+        # currency also drives the transaction form's currency preselect/confirmation
+        s.symbol: {'country': s.country, 'entity_type': s.entity_type, 'currency': s.currency}
         for s in Stock.objects.all()
     }
     user_rules = list(
@@ -801,6 +822,37 @@ def _tax_lookup_context(user):
         'stock_tax_meta_json': json.dumps(stock_meta),
         'user_tax_rules_json': json.dumps(user_rules),
     }
+
+
+def _reconcile_stock_currency(stock, tx_type, tx_currency, confirmed):
+    """
+    Check the chosen transaction currency against the stock's trading currency.
+
+    Returns (tx_currency, warning). warning is set when the user should
+    double-check before saving — a mismatch, or a stock whose currency
+    couldn't be detected — unless they already `confirmed`.
+    A confirmed currency for a stock with none detected is saved on the stock
+    as a manual choice, so every later view uses it.
+    """
+    if tx_type == 'SPOF':
+        # No currency field is shown for spin-offs — use the stock's own
+        return (stock.currency or tx_currency), None
+
+    if not stock.currency:
+        if not confirmed:
+            return tx_currency, (
+                f"The trading currency of {stock.symbol} couldn't be detected automatically. "
+                f"Please check the Currency field below and submit again — {tx_currency} will "
+                f"then be saved as the currency of {stock.symbol}."
+            )
+        stock.currency, stock.currency_source, stock.currency_detected = tx_currency, 'manual', ''
+        stock.save(update_fields=['currency', 'currency_source', 'currency_detected'])
+    elif tx_currency != stock.currency and not confirmed:
+        return tx_currency, (
+            f"{stock.symbol} trades in {stock.currency}, but you selected {tx_currency}. "
+            f"Submit again to record it in {tx_currency} anyway, or change the Currency field."
+        )
+    return tx_currency, None
 
 
 @login_required
@@ -871,6 +923,21 @@ def transaction_create_view(request, portfolio_id):
             else:
                 # INT / OPT_PAID / OPT_REC
                 tx_currency = request.POST.get('transaction_currency', '').strip().upper() or portfolio.native_currency
+
+            if tx_type in STOCK_TYPES:
+                tx_currency, currency_warning = _reconcile_stock_currency(
+                    stock, tx_type, tx_currency, confirmed=request.POST.get('currency_confirmed') == '1'
+                )
+                if currency_warning:
+                    from .models import CURRENCY_CHOICES
+                    return render(request, 'portfolio/transaction_form.html', {
+                        'portfolio': portfolio,
+                        'today': datetime.now().strftime('%Y-%m-%d'),
+                        'currency_warning': currency_warning,
+                        'post': request.POST,
+                        'currency_choices': CURRENCY_CHOICES,
+                        **_tax_lookup_context(request.user),
+                    })
 
             # ── FX rate resolution ───────────────────────────────────────────
             manual_fx  = request.POST.get('fx_rate', '').strip()
@@ -1045,16 +1112,38 @@ def portfolio_delete_view(request, pk):
 @login_required
 def position_detail_view(request, portfolio_id, symbol):
     """Frontend view: Position detail with transactions"""
+    from .models import CURRENCY_CHOICES
     portfolio = get_object_or_404(Portfolio, pk=portfolio_id, user=request.user)
     position = get_object_or_404(Position, portfolio=portfolio, symbol=symbol.upper())
+    stock = Stock.objects.filter(symbol=position.symbol).first()
+
+    if request.method == 'POST' and request.POST.get('action') == 'set_currency' and stock:
+        new_currency = request.POST.get('currency', '').strip().upper()
+        if len(new_currency) == 3 and new_currency.isalpha():
+            # Manual choice sticks: refreshes never overwrite it, only flag a disagreement
+            stock.currency, stock.currency_source, stock.currency_detected = new_currency, 'manual', ''
+            stock.save(update_fields=['currency', 'currency_source', 'currency_detected'])
+            messages.success(request, f"{stock.symbol} currency set to {new_currency}.")
+        else:
+            messages.error(request, "Please choose a valid 3-letter currency code.")
+        return redirect('portfolio:position_detail_view', portfolio_id=portfolio.id, symbol=position.symbol)
 
     position_data = PortfolioCalculationService.get_position_detail(position)
     transactions = position.get_transactions()
 
+    currency_choices = list(CURRENCY_CHOICES)
+    if stock and stock.currency and stock.currency not in dict(currency_choices):
+        currency_choices.append((stock.currency, stock.currency))
+
     return render(request, 'portfolio/position_detail.html', {
         'portfolio': portfolio,
         'position': position_data,
-        'transactions': transactions
+        'transactions': transactions,
+        'stock': stock,
+        # What yfinance says, for the soft confirmation when the user overrides it
+        'yf_currency': (stock.currency_detected or (stock.currency if stock.currency_source == 'auto' else ''))
+                       if stock else '',
+        'currency_choices': currency_choices,
     })
 
 
@@ -1110,6 +1199,11 @@ def transaction_edit_view(request, portfolio_id, tx_id):
                 tx_currency = request.POST.get('dep_wit_currency', '').strip().upper() or portfolio.native_currency
             else:
                 tx_currency = request.POST.get('transaction_currency', '').strip().upper() or portfolio.native_currency
+
+            if tx_type in STOCK_TYPES and symbol:
+                # Edits skip the re-render round trip: the form's own confirmation
+                # already covered known stocks, so treat the submit as confirmed
+                tx_currency, _ = _reconcile_stock_currency(stock, tx_type, tx_currency, confirmed=True)
 
             # FX rate resolution (simplified — no unavailable-warning redirect for edits)
             manual_fx  = request.POST.get('fx_rate', '').strip()
@@ -1390,13 +1484,17 @@ def portfolio_combined_view(request):
 
         positions_detail.append(pos_data)
 
-    positions_detail.sort(key=lambda p: p['current_value'], reverse=True)
+    # Totals are shown in the native currency most of the user's portfolios share
+    native = Counter(p.native_currency for p in portfolios).most_common(1)[0][0]
+    fx_missing, currency_unknown = PortfolioCalculationService.convert_positions_to_native(positions_detail, native)
 
-    total_invested_all = sum(p['total_invested'] for p in positions_detail)
-    current_value_all  = sum(p['current_value']  for p in positions_detail)
+    positions_detail.sort(key=lambda p: p['current_value_native'], reverse=True)
+
+    total_invested_all = sum(p['total_invested_native'] for p in positions_detail)
+    current_value_all  = sum(p['current_value_native']  for p in positions_detail)
     gain_loss_all      = current_value_all - total_invested_all
     gain_loss_pct_all  = (gain_loss_all / total_invested_all * 100) if total_invested_all > 0 else 0
-    annual_div_all     = sum(p['annual_dividend_income'] or 0 for p in positions_detail)
+    annual_div_all     = sum(p['annual_dividend_income_native'] for p in positions_detail)
 
     stale_dates = [
         p['price_date'] for p in positions_detail
@@ -1410,6 +1508,11 @@ def portfolio_combined_view(request):
         'OPT_PAID': 'Premium Paid', 'OPT_REC': 'Premium Received',
     }
     position_avg = {p['symbol']: p['average_cost'] for p in positions_detail}
+    # portfolio.Dividend amounts are in the paying stock's own trading currency
+    stock_currencies = dict(
+        Stock.objects.filter(symbol__in={d.symbol for p in portfolios for d in p.dividends.all()})
+        .values_list('symbol', 'currency')
+    )
     ledger = []
 
     for portfolio in portfolios:
@@ -1420,7 +1523,7 @@ def portfolio_combined_view(request):
             tx_date    = tx.transaction_date.date() if hasattr(tx.transaction_date, 'date') else tx.transaction_date
             tx_type    = tx.transaction_type
             is_cash    = tx_type in {'INT', 'DEP', 'WIT'}
-            tx_cur     = tx.transaction_currency or ''
+            tx_cur     = tx.transaction_currency or 'USD'
 
             extra       = None
             extra_class = None
@@ -1431,7 +1534,7 @@ def portfolio_combined_view(request):
                 avg = position_avg.get(tx.symbol)
                 if avg:
                     pnl         = round((price - avg) * qty - commission, 2)
-                    extra       = f"${pnl:+,.2f}"
+                    extra       = ('+' if pnl >= 0 else '-') + format_money(tx_cur, abs(pnl))
                     extra_class = 'positive' if pnl >= 0 else 'negative'
             elif tx_type == 'EXC' and tx.to_amount and tx.to_currency:
                 extra       = f"{float(tx.to_amount):,.2f} {tx.to_currency}"
@@ -1475,9 +1578,10 @@ def portfolio_combined_view(request):
             effective_date = div.payment_date or div.ex_dividend_date
             qty_d          = float(div.quantity) if div.quantity else None
             div_per_share  = round(float(div.amount) / qty_d, 4) if qty_d else None
+            div_cur = stock_currencies.get(div.symbol) or portfolio.native_currency
             ledger.append({
                 'portfolio_name': portfolio.name,
-                'currency': '', 'commission_currency': '',
+                'currency': div_cur, 'commission_currency': div_cur,
                 'date':       effective_date,
                 'date_estimated': not pay_date_known,
                 'type':       'div',
@@ -1504,6 +1608,9 @@ def portfolio_combined_view(request):
         'positions': positions_detail,
         'metrics':   {'positions_count': len(positions_detail)},
         'price_as_of': min(stale_dates) if stale_dates else None,
+        'currency':   native,
+        'fx_missing': fx_missing,
+        'currency_unknown': currency_unknown,
     }
 
     return render(request, 'portfolio/portfolio_combined.html', {

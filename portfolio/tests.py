@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from research.models import Stock, Dividend as ResearchDividend
 
-from .models import Portfolio, Transaction, Dividend as PortfolioDividend
+from .models import Portfolio, Position, Transaction, Dividend as PortfolioDividend
 from .services import PortfolioCalculationService
 
 
@@ -350,3 +350,164 @@ class DividendCrudViewTests(TestCase):
             {'symbol': 'ACME', 'amount': '999', 'payment_date': ''},
         )
         self.assertEqual(response.status_code, 404)
+
+
+@override_settings(STATICFILES_STORAGE='django.contrib.staticfiles.storage.StaticFilesStorage')
+class MixedCurrencyDisplayTests(TestCase):
+    """
+    Positions are priced in their stock's own currency: EUR instruments must
+    show €, and portfolio totals must convert every position to the
+    portfolio's native currency instead of adding EUR and USD 1:1.
+    """
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='tester', password='pw')
+        self.client.force_login(self.user)
+        self.portfolio = Portfolio.objects.create(user=self.user, name='Main', native_currency='EUR')
+        Stock.objects.create(symbol='SXR8.DE', name='iShares S&P 500', currency='EUR')
+        Stock.objects.create(symbol='ACME', name='Acme Corp', currency='USD')
+        Position.objects.create(portfolio=self.portfolio, symbol='SXR8.DE',
+                                quantity=Decimal('10'), average_cost=Decimal('100'))
+        Position.objects.create(portfolio=self.portfolio, symbol='ACME',
+                                quantity=Decimal('10'), average_cost=Decimal('50'))
+
+        prices = {
+            'SXR8.DE': {'price': 110.0, 'is_live': True, 'price_date': None},
+            'ACME':    {'price': 60.0,  'is_live': True, 'price_date': None},
+        }
+        for target in ('portfolio.services.PriceCacheService.get_prices',
+                       'portfolio.views.PriceCacheService.get_prices',
+                       'research.services.PriceCacheService.get_prices'):
+            patcher = patch(target, side_effect=lambda symbols: {s: prices[s] for s in symbols if s in prices})
+            self.addCleanup(patcher.stop)
+            patcher.start()
+
+        # 1 USD = 0.5 EUR keeps the expected numbers easy to read
+        fx = patch('portfolio.services.FXRateService.get_rate',
+                   side_effect=lambda f, t, d: (Decimal('1'), 'same_currency') if f == t else (Decimal('0.5'), 'frankfurter'))
+        self.addCleanup(fx.stop)
+        fx.start()
+
+    def test_summary_totals_are_converted_to_native_currency(self):
+        summary = PortfolioCalculationService.calculate_portfolio_summary(self.portfolio)
+        self.assertEqual(summary['currency'], 'EUR')
+        self.assertEqual(summary['fx_missing'], [])
+        # EUR 10×110 + USD 10×60 × 0.5
+        self.assertAlmostEqual(summary['summary']['current_value'], 1100 + 300)
+        self.assertAlmostEqual(summary['summary']['total_invested'], 1000 + 250)
+        by_symbol = {p['symbol']: p for p in summary['positions']}
+        self.assertEqual(by_symbol['SXR8.DE']['currency'], 'EUR')
+        self.assertEqual(by_symbol['ACME']['currency'], 'USD')
+
+    def test_missing_fx_rate_is_flagged(self):
+        with patch('portfolio.services.FXRateService.get_rate',
+                   side_effect=lambda f, t, d: (Decimal('1'), 'same_currency') if f == t else (None, 'unavailable')):
+            summary = PortfolioCalculationService.calculate_portfolio_summary(self.portfolio)
+        self.assertEqual(summary['fx_missing'], ['USD'])
+
+    def test_detail_page_shows_each_position_in_its_own_currency(self):
+        response = self.client.get(reverse('portfolio:portfolio_detail_view', args=[self.portfolio.id]))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '€110.00')   # SXR8.DE price
+        self.assertContains(response, '$60.00')    # ACME price
+        self.assertContains(response, '€1400.00')  # converted current value total
+
+    def test_list_page_shows_native_currency_totals(self):
+        response = self.client.get(reverse('portfolio:portfolio_list_view'))
+        self.assertContains(response, '€1400.00')
+        self.assertNotContains(response, '$1400.00')
+
+    def test_combined_page_converts_totals(self):
+        response = self.client.get(reverse('portfolio:portfolio_combined_view'))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '€110.00')
+        self.assertContains(response, '€1400.00')
+
+
+@override_settings(STATICFILES_STORAGE='django.contrib.staticfiles.storage.StaticFilesStorage')
+class UnknownCurrencyFallbackTests(TestCase):
+    """
+    When a stock's currency can't be detected it must never silently become
+    USD: positions fall back to the first BUY's currency or are left out of
+    the totals, and the user can set it (position page / transaction form),
+    with a soft confirmation when the choice disagrees with the stock's.
+    """
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='tester', password='pw')
+        self.client.force_login(self.user)
+        self.portfolio = Portfolio.objects.create(user=self.user, name='Main', native_currency='EUR')
+        self.stock = Stock.objects.create(symbol='MYST', name='Mystery', currency='', currency_source='unknown')
+        Stock.objects.create(symbol='SXR8.DE', name='iShares S&P 500', currency='EUR')
+        Position.objects.create(portfolio=self.portfolio, symbol='MYST',
+                                quantity=Decimal('10'), average_cost=Decimal('10'))
+
+        patcher = patch('portfolio.services.PriceCacheService.get_prices',
+                        side_effect=lambda symbols: {s: {'price': 12.0, 'is_live': True, 'price_date': None} for s in symbols})
+        self.addCleanup(patcher.stop)
+        patcher.start()
+        fx = patch('portfolio.services.FXRateService.get_rate',
+                   side_effect=lambda f, t, d: (Decimal('1'), 'same_currency') if f == t else (Decimal('0.5'), 'frankfurter'))
+        self.addCleanup(fx.stop)
+        fx.start()
+        for target in ('portfolio.services.PortfolioCalculationService.fetch_and_store_buy_yield',
+                       'portfolio.services.PortfolioCalculationService.fetch_and_store_transaction_tax'):
+            p = patch(target)
+            self.addCleanup(p.stop)
+            p.start()
+
+    def _post_buy(self, symbol, currency, **extra):
+        return self.client.post(reverse('portfolio:transaction_create_view', args=[self.portfolio.id]), {
+            'transaction_type': 'BUY', 'symbol': symbol, 'quantity': '1', 'price': '100',
+            'commission': '0', 'transaction_date': timezone.now().date().isoformat(),
+            'transaction_currency': currency, **extra,
+        })
+
+    def test_unknown_currency_is_left_out_of_totals(self):
+        summary = PortfolioCalculationService.calculate_portfolio_summary(self.portfolio)
+        self.assertEqual(summary['currency_unknown'], ['MYST'])
+        self.assertEqual(summary['summary']['current_value'], 0)
+        self.assertTrue(summary['positions'][0]['currency_needs_review'])
+
+    def test_unknown_currency_falls_back_to_first_buy_currency(self):
+        Transaction.objects.create(
+            portfolio=self.portfolio, symbol='MYST', transaction_type='BUY', quantity=Decimal('10'),
+            price=Decimal('10'), transaction_date=timezone.now(), transaction_currency='USD',
+        )
+        summary = PortfolioCalculationService.calculate_portfolio_summary(self.portfolio)
+        self.assertEqual(summary['positions'][0]['currency'], 'USD')
+        self.assertEqual(summary['currency_unknown'], [])
+        self.assertAlmostEqual(summary['summary']['current_value'], 10 * 12.0 * 0.5)
+
+    def test_position_page_sets_manual_currency(self):
+        url = reverse('portfolio:position_detail_view', args=[self.portfolio.id, 'MYST'])
+        self.assertContains(self.client.get(url), "couldn't be detected automatically")
+        self.client.post(url, {'action': 'set_currency', 'currency': 'gbp'})
+        self.stock.refresh_from_db()
+        self.assertEqual((self.stock.currency, self.stock.currency_source), ('GBP', 'manual'))
+        self.assertFalse(self.stock.currency_needs_review)
+
+    def test_buy_for_unknown_currency_stock_asks_first_then_saves_choice(self):
+        response = self._post_buy('MYST', 'EUR')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("couldn't be detected", response.context['currency_warning'])
+        self.assertFalse(Transaction.objects.filter(symbol='MYST').exists())
+
+        response = self._post_buy('MYST', 'EUR', currency_confirmed='1')
+        self.assertEqual(response.status_code, 302)
+        self.stock.refresh_from_db()
+        self.assertEqual((self.stock.currency, self.stock.currency_source), ('EUR', 'manual'))
+
+    def test_buy_in_mismatching_currency_is_soft_confirmed(self):
+        response = self._post_buy('SXR8.DE', 'USD')
+        self.assertIn('trades in EUR', response.context['currency_warning'])
+        self.assertFalse(Transaction.objects.filter(symbol='SXR8.DE').exists())
+
+        response = self._post_buy('SXR8.DE', 'USD', currency_confirmed='1')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(Transaction.objects.get(symbol='SXR8.DE').transaction_currency, 'USD')
+        # Overriding a transaction doesn't change the stock's own currency
+        self.assertEqual(Stock.objects.get(symbol='SXR8.DE').currency, 'EUR')
+
+    def test_buy_in_matching_currency_needs_no_confirmation(self):
+        self.assertEqual(self._post_buy('SXR8.DE', 'EUR').status_code, 302)

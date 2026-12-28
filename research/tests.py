@@ -260,3 +260,43 @@ class FetchFinancialMetricsDividendRateFallbackTests(TestCase):
             metrics = self.fetcher.fetch_financial_metrics('ETFX')
 
         self.assertIsNone(metrics['dividend_rate'])
+
+
+class DetectedCurrencyTests(TestCase):
+    """
+    A refresh must never silently change a stock's currency: blanks don't
+    wipe a known value, manual choices stick, and disagreements are parked in
+    currency_detected for review instead of applied.
+    """
+
+    apply = staticmethod(StockDataFetcher._apply_detected_currency)
+
+    def test_new_stock_without_currency_is_unknown_not_usd(self):
+        stock = Stock.objects.create(symbol='NEW', name='New')
+        self.apply(stock, '', created=True)
+        self.assertEqual((stock.currency, stock.currency_source), ('', 'unknown'))
+        self.assertTrue(stock.currency_needs_review)
+
+    def test_unknown_stock_picks_up_currency_once_detected(self):
+        stock = Stock.objects.create(symbol='NEW', name='New', currency='', currency_source='unknown')
+        self.apply(stock, 'EUR', created=False)
+        self.assertEqual((stock.currency, stock.currency_source), ('EUR', 'auto'))
+
+    def test_blank_refresh_keeps_known_currency(self):
+        stock = Stock.objects.create(symbol='EU', name='Eu', currency='EUR')
+        self.apply(stock, '', created=False)
+        self.assertEqual(stock.currency, 'EUR')
+        self.assertFalse(stock.currency_needs_review)
+
+    def test_disagreeing_refresh_is_flagged_not_applied(self):
+        for source in ('auto', 'manual'):
+            stock = Stock.objects.create(symbol=f'X{source}', name='X', currency='EUR', currency_source=source)
+            self.apply(stock, 'USD', created=False)
+            stock.refresh_from_db()
+            self.assertEqual((stock.currency, stock.currency_source, stock.currency_detected), ('EUR', source, 'USD'))
+            self.assertTrue(stock.currency_needs_review)
+
+    def test_agreeing_refresh_clears_review_flag(self):
+        stock = Stock.objects.create(symbol='EU', name='Eu', currency='EUR', currency_detected='USD')
+        self.apply(stock, 'EUR', created=False)
+        self.assertEqual(stock.currency_detected, '')

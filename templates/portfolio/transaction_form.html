@@ -14,6 +14,12 @@
     <h1 class="page-title">{% if is_edit %}Edit Transaction{% else %}Add Transaction{% endif %}</h1>
 </div>
 
+{% if currency_warning %}
+<div class="alert alert-warning" style="max-width:680px;margin-bottom:16px;">
+    {{ currency_warning }}
+</div>
+{% endif %}
+
 {% if fx_warning %}
 <div class="alert alert-warning" style="max-width:680px;margin-bottom:16px;">
     No FX rate could be fetched automatically for the selected date. Please enter the rate manually below and resubmit.
@@ -24,6 +30,8 @@
     <div class="card-body">
         <form method="post" id="txForm" {% if form_action %}action="{{ form_action }}"{% endif %}>
             {% csrf_token %}
+            <!-- 1 once the user has acknowledged a currency warning (JS confirm or server re-render) -->
+            <input type="hidden" name="currency_confirmed" id="currencyConfirmed" value="{% if currency_warning %}1{% endif %}">
 
             <!-- Type selector -->
             <div style="margin-bottom:20px;">
@@ -136,6 +144,7 @@
                         <option value="{{ code }}" {% if post.transaction_currency == code %}selected{% elif not post.transaction_currency and code == 'USD' %}selected{% endif %}>{{ code }} — {{ label }}</option>
                         {% endfor %}
                     </select>
+                    <p class="form-hint" id="txCurrencyHint"></p>
                 </div>
 
                 <!-- ── EXC-specific fields ───────────────────────────────────── -->
@@ -215,7 +224,7 @@
             <!-- Total preview — hidden for EXC and single-amount types -->
             <div id="totalPreviewRow" style="background:#f8fafc;border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px;margin-bottom:20px;display:flex;justify-content:space-between;align-items:center;">
                 <span style="font-size:0.85rem;color:var(--text-secondary);" id="totalLabel">Estimated total</span>
-                <span style="font-size:1.1rem;font-weight:700;color:var(--text-primary);" id="totalPreview">$0.00</span>
+                <span style="font-size:1.1rem;font-weight:700;color:var(--text-primary);" id="totalPreview">0.00</span>
             </div>
 
             <!-- EXC effective rate preview -->
@@ -240,6 +249,7 @@
 {% block extra_js %}
 <script>
 const NATIVE_CURRENCY = '{{ portfolio.native_currency }}';
+const CURRENCY_SYMBOLS = { USD: '$', EUR: '€', GBP: '£', JPY: '¥' };
 
 const TYPE_CONFIG = {
     BUY:  { symbolVisible: true,  symbolRequired: true,  symbolHint: 'Stock is fetched automatically if not in the database', sharesVisible: true,  priceVisible: true,  priceLabel: 'Price per Share',   commVisible: true,  taxVisible: false, brokerVisible: true,  totalVisible: true,  fxVisible: true,  excVisible: false, txCurVisible: true,  depWitCurVisible: false, submitLabel: 'Record Transaction' },
@@ -320,6 +330,7 @@ function setType(type) {
     updateTotal();
     updateEXCRate();
     updateTaxPreview();
+    applyStockCurrency();
 }
 
 // Effective withholding rate for `symbol`, mirroring get_withholding_tax_rate's
@@ -407,7 +418,8 @@ function updateTotal() {
     const isCredit = type === 'SELL' || type === 'OPT_REC';
     const total = cfg.sharesVisible ? (isCredit ? qty * price - comm : qty * price + comm) : price;
     document.getElementById('totalLabel').textContent = isCredit ? 'Estimated proceeds' : 'Estimated total';
-    document.getElementById('totalPreview').textContent =
+    const cur = document.getElementById('transaction_currency').value;
+    document.getElementById('totalPreview').textContent = (CURRENCY_SYMBOLS[cur] || cur + ' ') +
         total.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
@@ -451,8 +463,60 @@ document.querySelectorAll('.type-tab').forEach(btn => {
 
 document.getElementById('symbol').addEventListener('input', function(e) {
     e.target.value = e.target.value.toUpperCase();
+    applyStockCurrency();
     updateFXLabel(document.getElementById('txType').value);
     updateTaxPreview();
+});
+
+// ── Stock currency: preselect what we know, warn when we don't ────────────
+const STOCK_CURRENCY_TYPES = ['BUY', 'SELL', 'DIV', 'SPOF'];
+// Once the user picks a currency themselves, typing the symbol no longer overrides it
+let currencyTouched = {% if post.transaction_currency %}true{% else %}false{% endif %};
+
+function applyStockCurrency() {
+    const hint   = document.getElementById('txCurrencyHint');
+    const type   = document.getElementById('txType').value;
+    const symbol = document.getElementById('symbol').value.trim().toUpperCase();
+    const meta   = STOCK_TAX_META[symbol];
+    hint.textContent = '';
+    if (!STOCK_CURRENCY_TYPES.includes(type) || !symbol) return;
+
+    if (!meta) {
+        hint.textContent = 'New symbol — its currency is detected when you submit.';
+    } else if (!meta.currency) {
+        hint.textContent = `⚠ The currency of ${symbol} is unknown — please make sure this is right.`;
+    } else {
+        if (!currencyTouched) {
+            const select = document.getElementById('transaction_currency');
+            if ([...select.options].some(o => o.value === meta.currency)) select.value = meta.currency;
+            updateTotal();
+        }
+        hint.textContent = `${symbol} trades in ${meta.currency}.`;
+    }
+}
+
+// Soft confirmation — a currency that differs from the stock's is allowed, just double-checked
+document.getElementById('txForm').addEventListener('submit', function(e) {
+    const type   = document.getElementById('txType').value;
+    const symbol = document.getElementById('symbol').value.trim().toUpperCase();
+    const meta   = STOCK_TAX_META[symbol];
+    const confirmed = document.getElementById('currencyConfirmed');
+    // Spin-offs have no visible currency field — the server uses the stock's own
+    if (!['BUY', 'SELL', 'DIV'].includes(type) || !meta || confirmed.value === '1') return;
+
+    const chosen = document.getElementById('transaction_currency').value;
+    let question = null;
+    if (!meta.currency) {
+        question = `The currency of ${symbol} couldn't be detected.\n\nRecord this transaction in ${chosen} and save ${chosen} as the currency of ${symbol}?`;
+    } else if (chosen !== meta.currency) {
+        question = `${symbol} trades in ${meta.currency}, but you selected ${chosen}.\n\nRecord this transaction in ${chosen} anyway?`;
+    }
+    if (question === null) return;
+    if (confirm(question)) {
+        confirmed.value = '1';
+    } else {
+        e.preventDefault();
+    }
 });
 
 ['from_currency','to_currency','commission_currency'].forEach(id => {
@@ -477,7 +541,9 @@ document.getElementById('commission').addEventListener('input', function() {
 });
 
 document.getElementById('transaction_currency').addEventListener('change', function() {
+    currencyTouched = true;
     updateFXLabel(document.getElementById('txType').value);
+    updateTotal();
 });
 
 // Init — restore type from server if fx_warning triggered a re-render

@@ -18,7 +18,23 @@ class Stock(models.Model):
     sector = models.CharField(max_length=100, blank=True, null=True)
     industry = models.CharField(max_length=100, blank=True, null=True)
     exchange = models.CharField(max_length=50, blank=True, null=True)
-    currency = models.CharField(max_length=10, default='USD')
+    CURRENCY_SOURCES = [
+        ('auto', 'Detected'),
+        ('manual', 'Set by user'),
+        ('unknown', 'Unknown'),
+    ]
+
+    # Trading currency — every price, cost and dividend of this stock is in it.
+    # Blank only while currency_source='unknown' (yfinance didn't report one).
+    currency = models.CharField(max_length=10, default='USD', blank=True)
+    # A 'manual' currency is never overwritten by a refresh; an 'auto' one is
+    # never silently switched either — a disagreeing refresh lands in
+    # currency_detected instead, for the user to review on the position page.
+    currency_source = models.CharField(max_length=10, choices=CURRENCY_SOURCES, default='auto')
+    currency_detected = models.CharField(
+        max_length=10, blank=True,
+        help_text="Latest yfinance currency when it disagrees with `currency` — non-empty means needs review",
+    )
     country = models.CharField(max_length=50, blank=True, null=True)
     is_etf = models.BooleanField(default=False)  # from yfinance quoteType — ETF distributions are summed rather than annualised from a single reference payment
     # Objective tax classification (not per-user) — auto-detected only when the stock is first
@@ -40,6 +56,13 @@ class Stock(models.Model):
 
     def __str__(self):
         return f"{self.symbol} - {self.name}"
+
+    @property
+    def currency_needs_review(self):
+        return (
+            self.currency_source == 'unknown' or not self.currency
+            or bool(self.currency_detected and self.currency_detected != self.currency)
+        )
 
 
 class HistoricalPrice(models.Model):

@@ -1,4 +1,5 @@
 {% extends 'base.html' %}
+{% load currency %}
 
 {% block title %}My Portfolios — Market Mind{% endblock %}
 
@@ -41,11 +42,11 @@
         <div class="portfolio-card-stats">
             <div class="pcs-item">
                 <div class="pcs-label">Value</div>
-                <div class="pcs-value">${{ portfolio.live_total_value|floatformat:2 }}</div>
+                <div class="pcs-value"{% if portfolio.fx_missing %} title="Approximate — no FX rate or unknown currency for: {{ portfolio.fx_missing|join:', ' }}"{% endif %}>{{ portfolio.native_currency|currency_symbol }}{{ portfolio.live_total_value|floatformat:2 }}{% if portfolio.fx_missing %}*{% endif %}</div>
             </div>
             <div class="pcs-item">
                 <div class="pcs-label">Invested</div>
-                <div class="pcs-value">${{ portfolio.live_total_invested|floatformat:2 }}</div>
+                <div class="pcs-value">{{ portfolio.native_currency|currency_symbol }}{{ portfolio.live_total_invested|floatformat:2 }}</div>
             </div>
             <div class="pcs-item">
                 <div class="pcs-label">Return</div>
