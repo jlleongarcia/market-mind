@@ -412,6 +412,24 @@ class MixedCurrencyDisplayTests(TestCase):
         self.assertContains(response, '$60.00')    # ACME price
         self.assertContains(response, '€1400.00')  # converted current value total
 
+    def test_position_rows_show_size_in_native_currency_with_local_underneath(self):
+        response = self.client.get(reverse('portfolio:portfolio_detail_view', args=[self.portfolio.id]))
+        content = response.content.decode()
+        # ACME value: $600 → €300 in the row, $600 kept underneath; sorts by the EUR amount
+        self.assertIn('data-sort="300.00"', content)
+        self.assertIn('€300.00', content)
+        self.assertIn('$600.00', content)
+        self.assertContains(response, 'Value (EUR)')
+        # Per-share figures stay in the instrument's own currency
+        self.assertContains(response, '$50.00')    # ACME avg cost
+
+    def test_position_page_shows_size_in_native_and_local(self):
+        response = self.client.get(reverse('portfolio:position_detail_view', args=[self.portfolio.id, 'ACME']))
+        self.assertContains(response, '€300.00')           # current value in EUR
+        self.assertContains(response, '$600.00 in USD')    # local underneath
+        self.assertContains(response, '$60.00')            # price stays local
+        self.assertContains(response, '+€50.00')           # gain: $100 → €50
+
     def test_list_page_shows_native_currency_totals(self):
         response = self.client.get(reverse('portfolio:portfolio_list_view'))
         self.assertContains(response, '€1400.00')

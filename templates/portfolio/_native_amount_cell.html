@@ -1,0 +1,15 @@
+{% load currency %}{% comment %}
+Position-size amount in the portfolio's currency, so rows compare and sort
+across instruments; foreign positions also show the local amount underneath.
+Params: native, local, cur (position currency), base (portfolio currency), cls (extra td classes).
+{% endcomment %}<td class="text-right {{ cls }}"{% if cur and local %} data-sort="{{ native|floatformat:'2u' }}"{% endif %}>
+    {% if not cur %}
+        <span class="text-muted" title="Unknown currency — set it on the position page">—</span>
+        {% if local %}<div class="text-muted" style="font-size:0.72rem;font-weight:400;">?{{ local|floatformat:2 }}</div>{% endif %}
+    {% elif not local %}
+        <span class="text-muted">—</span>
+    {% else %}
+        {{ base|currency_symbol }}{{ native|floatformat:2 }}
+        {% if cur != base %}<div class="text-muted" style="font-size:0.72rem;font-weight:400;">{{ cur|currency_symbol }}{{ local|floatformat:2 }}</div>{% endif %}
+    {% endif %}
+</td>

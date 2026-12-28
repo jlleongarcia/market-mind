@@ -1,0 +1,8 @@
+{% load currency %}{% comment %}
+Metric-box body for a position-size amount: shown in the portfolio's currency,
+with the local amount underneath for foreign positions. Unknown currency → '?local'.
+Params: native, local, cur, base, signed (prefix '+' when >= 0), cls (extra value classes).
+{% endcomment %}<div class="metric-value {{ cls }}">
+    {% if signed and local >= 0 %}+{% endif %}{% if cur %}{{ base|currency_symbol }}{{ native|floatformat:2 }}{% else %}?{{ local|floatformat:2 }}{% endif %}
+</div>
+{% if cur and cur != base %}<div class="metric-sub text-muted" style="font-size:0.75rem;">{% if signed and local >= 0 %}+{% endif %}{{ cur|currency_symbol }}{{ local|floatformat:2 }} in {{ cur }}</div>{% endif %}

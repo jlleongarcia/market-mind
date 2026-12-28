@@ -56,17 +56,15 @@
             </div>
             <div class="metric-box">
                 <div class="metric-label">Total Invested</div>
-                <div class="metric-value">{{ position.currency|currency_symbol }}{{ position.total_invested|floatformat:2 }}</div>
+                {% include "portfolio/_native_amount_metric.html" with native=position.total_invested_native local=position.total_invested cur=position.currency base=base_currency %}
             </div>
             <div class="metric-box">
                 <div class="metric-label">Current Value</div>
-                <div class="metric-value">{{ position.currency|currency_symbol }}{{ position.current_value|floatformat:2 }}</div>
+                {% include "portfolio/_native_amount_metric.html" with native=position.current_value_native local=position.current_value cur=position.currency base=base_currency %}
             </div>
             <div class="metric-box">
                 <div class="metric-label">Gain / Loss</div>
-                <div class="metric-value {% if position.gain_loss >= 0 %}positive{% else %}negative{% endif %}">
-                    {% if position.gain_loss >= 0 %}+{% endif %}{{ position.currency|currency_symbol }}{{ position.gain_loss|floatformat:2 }}
-                </div>
+                {% if position.gain_loss >= 0 %}{% include "portfolio/_native_amount_metric.html" with native=position.gain_loss_native local=position.gain_loss cur=position.currency base=base_currency signed=True cls="positive" %}{% else %}{% include "portfolio/_native_amount_metric.html" with native=position.gain_loss_native local=position.gain_loss cur=position.currency base=base_currency signed=True cls="negative" %}{% endif %}
                 <div class="metric-sub {% if position.gain_loss >= 0 %}positive{% else %}negative{% endif %}">
                     {{ position.gain_loss_percentage|floatformat:2 }}%
                 </div>
@@ -74,6 +72,12 @@
         </div>
     </div>
 </div>
+
+{% if fx_missing %}
+<p class="text-muted" style="font-size:0.78rem;margin:-16px 0 16px;padding:0 4px;">
+    * No {{ fx_missing|join:", " }}/{{ base_currency }} rate available &mdash; {{ base_currency }} amounts above are shown 1:1
+</p>
+{% endif %}
 
 <!-- Trading currency — every amount above is in it, so the user can correct it -->
 {% if stock %}
@@ -142,7 +146,7 @@
         </div>
         <div class="metric-box">
             <div class="metric-label">Annual Passive Income</div>
-            <div class="metric-value">{% if position.annual_dividend_income %}{{ position.currency|currency_symbol }}{{ position.annual_dividend_income|floatformat:2 }}{% else %}—{% endif %}</div>
+            {% if position.annual_dividend_income %}{% include "portfolio/_native_amount_metric.html" with native=position.annual_dividend_income_native local=position.annual_dividend_income cur=position.currency base=base_currency %}{% else %}<div class="metric-value">—</div>{% endif %}
         </div>
         {% if position.dividend_growth_5y %}
         <div class="metric-box">

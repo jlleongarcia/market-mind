@@ -1129,6 +1129,7 @@ def position_detail_view(request, portfolio_id, symbol):
         return redirect('portfolio:position_detail_view', portfolio_id=portfolio.id, symbol=position.symbol)
 
     position_data = PortfolioCalculationService.get_position_detail(position)
+    fx_missing, _ = PortfolioCalculationService.convert_positions_to_native([position_data], portfolio.native_currency)
     transactions = position.get_transactions()
 
     currency_choices = list(CURRENCY_CHOICES)
@@ -1139,6 +1140,8 @@ def position_detail_view(request, portfolio_id, symbol):
         'portfolio': portfolio,
         'position': position_data,
         'transactions': transactions,
+        'base_currency': portfolio.native_currency,
+        'fx_missing': fx_missing,
         'stock': stock,
         # What yfinance says, for the soft confirmation when the user overrides it
         'yf_currency': (stock.currency_detected or (stock.currency if stock.currency_source == 'auto' else ''))

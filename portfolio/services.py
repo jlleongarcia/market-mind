@@ -555,7 +555,7 @@ class PortfolioCalculationService:
     @staticmethod
     def convert_positions_to_native(positions, native):
         """
-        Add *_native amounts (value, invested, annual dividends) to each position
+        Add *_native amounts (value, invested, gain/loss, annual dividends) to each position
         dict at today's FX rate.
 
         Returns (fx_missing, currency_unknown): currencies with no FX rate
@@ -574,6 +574,7 @@ class PortfolioCalculationService:
                 rate = float(rates[p['currency']])
             p['current_value_native']          = p['current_value'] * rate
             p['total_invested_native']         = p['total_invested'] * rate
+            p['gain_loss_native']              = p['gain_loss'] * rate
             p['annual_dividend_income_native'] = (p['annual_dividend_income'] or 0) * rate
         return missing, unknown
 
